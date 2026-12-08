@@ -1,0 +1,8 @@
+node_modules/
+dist/
+build/
+docs/
+*.exe.WebView2/
+.env
+.codegraph/
+AGENTS.md
