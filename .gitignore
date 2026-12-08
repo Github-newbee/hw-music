@@ -6,3 +6,6 @@ docs/
 .env
 .codegraph/
 AGENTS.md
+
+mygo-update.key
+mygo_windows_*.syso

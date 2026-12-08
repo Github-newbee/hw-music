@@ -13,7 +13,12 @@ if not exist "..\backend\internal\webassets\dist\index.html" (
 )
 
 set "GOTOOLCHAIN=auto"
-go -C ..\backend build -ldflags "-H windowsgui -X main.mygoEnvironment=development" -o ../build/hw-music-dev.exe ./cmd/hw-music
+set "MYGO_LDFLAGS=%MYGO_LDFLAGS% -X main.mygoEnvironment=development"
+set "MYGO_UPDATER_PUBLIC_KEY="
+set "MYGO_UPDATER_PRIVATE_KEY="
+go -C ..\backend tool mygo build -platform windows/amd64 -debug -skip-build-command -skip-installer -o ../build/dev
+if errorlevel 1 goto failed
+move /y "..\build\dev\windows-amd64\HW Music.exe" "..\build\hw-music-dev.exe" >nul
 if errorlevel 1 goto failed
 
 node scripts\dev-desktop.mjs

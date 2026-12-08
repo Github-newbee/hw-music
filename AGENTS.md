@@ -50,7 +50,7 @@ git diff --cached
 ```
 
 - `gofmt -l` 必须无输出；前端 `build` 包含 `vue-tsc --noEmit` 和 Vite 打包。检查失败、未执行或检查后又改了内容，都不能记作通过。只读检查不自动修改文件；修复后重跑受影响的步骤。
-- 依赖、构建或嵌入资源变更：运行 `go -C backend build -ldflags "-H windowsgui" -o ../build/hw-music.exe ./cmd/hw-music`，在 Windows 启动新 exe，确认主界面和演示资源可加载。界面变更验默认和紧凑窗口；涉及音频时验播放、切歌及进度拖动。
+- 依赖、构建或嵌入资源变更：构建前端后运行 `go -C backend tool mygo build -platform windows/amd64`，启动 `build/windows-amd64/HW Music.exe`，确认主界面和演示资源可加载。界面变更验默认和紧凑窗口；涉及音频时验播放、切歌及进度拖动。
 - 登录、搜索或在线播放变更：先做离线回归，再在桌面宿主验受影响的真实流程（如扫码、退出、游客搜索分页、试听）。没有账号或服务不可用时注明未验证项，不用 mock 或 Vite 预览代替端到端结论。
 - 检查实际待提交的补丁，只包含本次任务。使用选择性提交工具时审阅其草稿，不暂存他人修改。排除 `node_modules/`、`dist/`、`build/`、`.env`、WebView2 用户数据、日志和本机缓存。不得用 `--no-verify`、扩大忽略范围或删除有效断言来取得通过。
 
