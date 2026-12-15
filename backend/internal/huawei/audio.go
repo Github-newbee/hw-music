@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"hw-music/internal/playlog"
 )
 
 // AudioCacheKey identifies standard-quality media without persisting account credentials.
@@ -31,9 +33,11 @@ func DownloadAudio(ctx context.Context, raw string, dst io.Writer) error {
 	}
 	res, err := provider.Do(req)
 	if err != nil {
+		playlog.From(ctx).Warn("cache.network_error", "timeout", errors.Is(err, context.DeadlineExceeded))
 		return err
 	}
 	defer res.Body.Close()
+	playlog.From(ctx).Info("cache.response", "http", res.StatusCode, "bytes", res.ContentLength)
 	kind := strings.ToLower(strings.TrimSpace(strings.SplitN(res.Header.Get("Content-Type"), ";", 2)[0]))
 	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Range") != "" || res.ContentLength > maxSize ||
 		strings.Contains(strings.ToLower(res.Header.Get("Cache-Control")), "no-store") ||

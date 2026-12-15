@@ -54,7 +54,7 @@ func TestSongPageDuration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := json.RawMessage(`{"contentID":"42","contentName":"月光",` + tc.fields + `}`)
-			songs := songPage([]json.RawMessage{row}, 0, false)["songs"].([]song)
+			songs := songPage(context.Background(), []json.RawMessage{row}, 0, false)["songs"].([]song)
 			if len(songs) != 1 || songs[0].Duration != tc.want {
 				t.Fatalf("songs = %+v, want one song with duration %v", songs, tc.want)
 			}

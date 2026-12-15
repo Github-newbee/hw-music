@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"hw-music/internal/huawei"
+	"hw-music/internal/playlog"
 )
 
 const audioCacheAge = 7 * 24 * time.Hour
@@ -52,13 +54,15 @@ func (c *audioCache) serve(w http.ResponseWriter, key string) bool {
 	return true
 }
 
-func (c *audioCache) fill(key string, media huawei.Playback) {
+func (c *audioCache) fill(key string, media huawei.Playback, log *slog.Logger) {
 	if c.dir == "" {
+		log.Info("cache.disabled")
 		return
 	}
 	c.mu.Lock()
 	if c.active[key] || len(c.active) >= 2 {
 		c.mu.Unlock()
+		log.Info("cache.busy")
 		return
 	}
 	c.active[key] = true
@@ -67,7 +71,9 @@ func (c *audioCache) fill(key string, media huawei.Playback) {
 		defer func() { c.mu.Lock(); delete(c.active, key); c.mu.Unlock() }()
 		raw := media.URL
 		media.URL = "" // Do not persist the signed audio URL.
-		c.store(key, media, func(w io.Writer) error { return huawei.DownloadAudio(context.Background(), raw, w) })
+		ctx := playlog.With(context.Background(), log)
+		err := c.store(key, media, func(w io.Writer) error { return huawei.DownloadAudio(ctx, raw, w) })
+		log.Info("cache.store", "ok", err == nil)
 	}()
 }
 

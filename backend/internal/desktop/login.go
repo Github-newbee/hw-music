@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -19,14 +21,17 @@ import (
 const loginTimeout = 10 * time.Minute
 
 type musicService struct {
-	mu           sync.Mutex
-	session      *huawei.Session
-	message      string
-	attempt      *huawei.Attempt
-	loginConfig  loginConfig
-	vault        credentialStore
-	restoreState string
-	restoreID    uint64
+	mu             sync.Mutex
+	session        *huawei.Session
+	sessionVersion uint64
+	favoriteWrites map[string]context.CancelFunc
+	message        string
+	attempt        *huawei.Attempt
+	loginConfig    loginConfig
+	vault          credentialStore
+	restoreState   string
+	restoreID      uint64
+	restoreLog     *slog.Logger
 }
 
 type loginConfig struct {
@@ -64,7 +69,11 @@ func (s *musicService) status() any {
 	cfg := s.loginConfig
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{"configured": huawei.Configured(cfg.id, cfg.redirect), "loggedIn": s.session != nil, "pending": s.attempt != nil || s.restoreState == "checking", "restore": s.restoreState, "message": s.message}
+	return map[string]any{
+		"configured": huawei.Configured(cfg.id, cfg.redirect), "loggedIn": s.session != nil,
+		"sessionVersion": s.sessionVersion, "pending": s.attempt != nil || s.restoreState == "checking",
+		"restore": s.restoreState, "message": s.message,
+	}
 }
 func (s *musicService) finish(a *huawei.Attempt, session *huawei.Session, msg string) {
 	s.mu.Lock()
@@ -76,6 +85,7 @@ func (s *musicService) finish(a *huawei.Attempt, session *huawei.Session, msg st
 	s.message = msg
 	if session != nil {
 		s.session = session
+		s.sessionVersion++
 		if err := s.vault.save(session); err != nil {
 			s.message = "已登录，但 Windows 凭据保存失败。关闭后需重新扫码。"
 		}

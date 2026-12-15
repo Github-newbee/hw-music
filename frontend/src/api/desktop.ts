@@ -1,4 +1,5 @@
 import type { UnlockRegion } from '../music/desktopLyrics'
+import { milliseconds } from '../music/playbackTrace'
 
 export type Hit = {
   id: string
@@ -11,9 +12,19 @@ export type Hit = {
 export type Status = {
   configured: boolean
   loggedIn: boolean
+  sessionVersion: number
   pending: boolean
   restore: '' | 'checking' | 'retry'
   message: string
+}
+
+export class SessionExpiredError extends Error {
+  readonly status: Status
+
+  constructor(message: string, status: Status) {
+    super(message)
+    this.status = status
+  }
 }
 
 export type Lyrics = { text?: string; urls?: string[] }
@@ -29,8 +40,11 @@ async function response(route: string, method = 'GET') {
     headers: { 'X-HW-Music': 'desktop' },
     cache: 'no-store',
   })
-  if (!res.ok && res.headers.get('content-type')?.includes('application/json'))
-    throw new Error((await res.json()).error || '请求失败，请重试。')
+  if (!res.ok && res.headers.get('content-type')?.includes('application/json')) {
+    const { error, status } = await res.json()
+    if (res.status === 401 && status) throw new SessionExpiredError(error, status)
+    throw new Error(error || '请求失败，请重试。')
+  }
   return res
 }
 async function request<T>(route: string, method = 'GET'): Promise<T> {
@@ -68,7 +82,16 @@ export const desktop = {
   logout: () => request<Status>('logout', 'POST'),
   search: (q: string, start: number) =>
     request<SongPage>('search?' + new URLSearchParams({ q, start: String(start) })),
-  favorites: (start: number) => request<SongPage>('favorites?start=' + start),
+  favorites: (start: number, sessionVersion: number) =>
+    request<SongPage>(`favorites?start=${start}&sessionVersion=${sessionVersion}`),
+  setFavorite(id: string, liked: boolean, sessionVersion: number) {
+    const params = new URLSearchParams({
+      id,
+      liked: liked ? '1' : '0',
+      sessionVersion: String(sessionVersion),
+    })
+    return request('favorites?' + params, 'POST')
+  },
   lyricText: async (url: string) => {
     const res = await response('lyrics?' + new URLSearchParams({ url }))
     if (!res.ok || !res.headers.get('content-type')?.includes('application/octet-stream'))
@@ -82,8 +105,19 @@ export const desktop = {
       return new TextDecoder('gbk').decode(bytes)
     }
   },
-  async play(id: string, refresh = false): Promise<Playback> {
-    const route = 'play?' + new URLSearchParams({ id })
+  reportPlayback(params: URLSearchParams) {
+    void response('playback-event?' + params, 'POST').catch(() => {
+      // Diagnostics must not interrupt playback.
+    })
+  },
+  async play(song: Hit, attempt: number, favorite: boolean, refresh: boolean): Promise<Playback> {
+    const params = new URLSearchParams({
+      id: song.id,
+      attempt: String(attempt),
+      durationMs: String(milliseconds(song.duration)),
+    })
+    if (favorite) params.set('favorite', '1')
+    const route = 'play?' + params
     if (!refresh) {
       const res = await response(route)
       const type = res.headers.get('content-type') ?? ''

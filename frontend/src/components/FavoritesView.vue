@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AudioLines, Disc3, Ellipsis, Heart, Play, UserRound } from 'lucide-vue-next'
+import { AudioLines, Disc3, Ellipsis, Heart, Play, RefreshCw, UserRound } from 'lucide-vue-next'
 import { computed } from 'vue'
 import type { Song } from '../composables/usePlayer'
 
@@ -8,11 +8,16 @@ const props = defineProps<{
   current: Song
   playing: boolean
   loggedIn: boolean
+  loading: boolean
+  busy: boolean
+  ready: boolean
+  favoriteDisabled: (song: Song) => boolean
   formatTime: (seconds: number) => string
 }>()
 const emit = defineEmits<{
   play: [song: Song, playlist: Song[]]
   remove: [song: Song]
+  refresh: []
   library: []
 }>()
 
@@ -51,9 +56,13 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left hover:bg-white/10'
       </div>
       <div class="flex min-w-0 flex-col items-start">
         <h1 id="favorites-title" class="text-xl leading-tight font-bold">我喜欢的音乐</h1>
-        <p class="mt-3 flex items-center gap-1.5 text-xs text-muted">
+        <p role="status" class="mt-3 flex items-center gap-1.5 text-xs text-muted">
           <UserRound aria-hidden="true" class="size-5 rounded-full bg-neutral-700 p-1" />
-          {{ loggedIn ? '华为音乐已登录' : '本地收藏' }}
+          <template v-if="!loggedIn">本地收藏</template>
+          <template v-else-if="loading">正在刷新云端收藏…</template>
+          <template v-else-if="!ready">云端收藏加载失败，请刷新</template>
+          <template v-else-if="busy">正在同步收藏…</template>
+          <template v-else>华为音乐已登录</template>
         </p>
         <div class="mt-auto flex flex-wrap items-center gap-4 pt-3 @max-[460px]:gap-1">
           <button
@@ -63,6 +72,16 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left hover:bg-white/10'
           >
             <Play aria-hidden="true" class="size-3.5 fill-current" />播放全部
             {{ songs.length }}
+          </button>
+          <button
+            v-if="loggedIn"
+            aria-label="刷新云端收藏"
+            title="刷新云端收藏"
+            :disabled="busy"
+            class="grid size-8 place-items-center rounded-md text-muted hover:bg-white/10 hover:text-white disabled:opacity-45"
+            @click="emit('refresh')"
+          >
+            <RefreshCw aria-hidden="true" class="size-4" />
           </button>
           <button
             aria-label="更多歌单操作"
@@ -128,7 +147,8 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left hover:bg-white/10'
           <td>
             <button
               :aria-label="'取消收藏' + song.name"
-              class="grid size-8 place-items-center rounded-full text-[#ed245b] hover:bg-white/10"
+              :disabled="favoriteDisabled(song)"
+              class="grid size-8 place-items-center rounded-full text-[#ed245b] hover:bg-white/10 disabled:opacity-45"
               @click="emit('remove', song)"
             >
               <Heart aria-hidden="true" class="size-[18px] fill-current" />
@@ -177,6 +197,8 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left hover:bg-white/10'
                 :class="menuItem"
                 :popovertarget="'favorite-actions-' + index"
                 popovertargetaction="hide"
+                :disabled="favoriteDisabled(song)"
+                class="disabled:opacity-45"
                 @click="emit('remove', song)"
               >
                 取消收藏
@@ -186,6 +208,8 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left hover:bg-white/10'
         </tr>
       </tbody>
     </table>
-    <p v-if="!songs.length" class="mt-6 text-sm text-muted">点歌曲旁的爱心，就能在这里找到它。</p>
+    <p v-if="!songs.length && (!loggedIn || ready)" class="mt-6 text-sm text-muted">
+      点歌曲旁的爱心，就能在这里找到它。
+    </p>
   </section>
 </template>

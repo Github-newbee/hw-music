@@ -1,10 +1,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { desktop, type Hit, type Lyrics, type Status } from '../api/desktop'
+import { desktop, SessionExpiredError, type Hit, type Lyrics, type Status } from '../api/desktop'
 import { activeLineAt, parseLyrics, type LyricLine } from '../music/lyrics'
 import { artist, tracks } from '../music/demoTracks'
 import { shuffleStep } from '../music/shuffle'
 import { localAudio } from '../music/localLibrary'
+import { observePlayback, type PlaybackObserver } from '../music/playbackTrace'
 import { useLocalLibrary } from './useLocalLibrary'
+import { useFavorites } from './useFavorites'
 
 type Page = 'player' | 'library' | 'favorites'
 export type Song = Hit & { online: boolean; lines: readonly LyricLine[] }
@@ -17,14 +19,6 @@ const demos: Song[] = tracks.map((t) => ({
 }))
 function message(cause: unknown) {
   return cause instanceof Error ? cause.message : '请求失败，请重试。'
-}
-function stored<T>(key: string, fallback: T[]): T[] {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) || 'null')
-    return Array.isArray(value) ? value : fallback
-  } catch {
-    return fallback
-  }
 }
 const volumeKey = 'hw-music.volume'
 function readVolume(): { level: number; muted: boolean } {
@@ -89,51 +83,40 @@ export function usePlayer() {
     if (!loading.value && searching.value)
       void fetchPage(query.value.trim(), nextOffset.value, generation)
   }
-  const liked = ref<string[]>(stored('hw-music.favorites', []))
-  const saved = ref<Hit[]>(stored('hw-music.saved-online', []))
   const key = (s: Song) => (s.online ? 'hw:' + s.id : s.id)
-  const likedIds = computed(() => new Set(liked.value))
-  const isLiked = (s: Song) => likedIds.value.has(key(s))
-  let removedDuringImport: Set<string> | undefined
-  function favorite(s: Song) {
-    const id = key(s)
-    liked.value = isLiked(s) ? liked.value.filter((i) => i !== id) : [...liked.value, id]
-    if (s.online) {
-      if (!isLiked(s)) removedDuringImport?.add(s.id)
-      saved.value = saved.value.filter((row) => row.id !== s.id)
-      if (isLiked(s))
-        saved.value.push({
-          id: s.id,
-          name: s.name,
-          artist: s.artist,
-          album: s.album,
-          cover: s.cover,
-          duration: s.duration,
-        })
-    }
-    persistFavorites()
-  }
-  function persistFavorites() {
-    try {
-      localStorage.setItem('hw-music.saved-online', JSON.stringify(saved.value))
-      localStorage.setItem('hw-music.favorites', JSON.stringify(liked.value))
-    } catch {
-      error.value = '本机收藏未能保存，本次更改仅在当前会话中有效。'
-    }
-  }
+  const error = ref('')
+  const status = ref<Status>({
+    configured: false,
+    loggedIn: false,
+    sessionVersion: 0,
+    pending: false,
+    restore: '',
+    message: '',
+  })
+  const {
+    online,
+    isLiked,
+    favorite,
+    favoriteDisabled,
+    refreshFavorites,
+    loading: favoritesLoading,
+    busy: favoritesBusy,
+    ready: favoritesReady,
+  } = useFavorites(desktop, status, error, handleSessionError)
   const visibleTracks = computed<Song[]>(() => {
     if (searching.value) return hits.value
     if (page.value === 'favorites')
       return [
-        ...library.value,
-        ...saved.value.map((x) => ({ ...x, online: true, lines: [] })),
-      ].filter(isLiked)
+        ...library.value.filter(isLiked),
+        ...online.value.map((x) => ({ ...x, online: true, lines: [] })),
+      ]
     return library.value
   })
   const showPlayer = computed(() => page.value === 'player' && !searching.value)
   function navigate(to: Page) {
     query.value = ''
     page.value = to
+    if (to === 'favorites') void refreshFavorites()
   }
 
   const track = ref<Song>(demos[0]!),
@@ -176,8 +159,7 @@ export function usePlayer() {
       // 存储不可写时，音量设置仍在本次会话中生效。
     }
   })
-  const error = ref(''),
-    preview = ref(false),
+  const preview = ref(false),
     resolving = ref(false)
   let selection = 0
   const lyricMessage = ref('')
@@ -199,12 +181,16 @@ export function usePlayer() {
     track.value = { ...track.value, lines }
     lyricMessage.value = lines.length ? '' : failed ? '歌词加载失败。' : '暂无歌词'
   }
+  let trace: PlaybackObserver | undefined
   async function start() {
+    const current = trace
     try {
       await audio.value?.play()
     } catch (cause) {
-      if (!(cause instanceof DOMException && cause.name === 'AbortError'))
+      if (!(cause instanceof DOMException && cause.name === 'AbortError')) {
+        if (current === trace) current?.rejected()
         error.value = '音频未能播放，请重试。'
+      }
     }
   }
   async function select(s: Song, playlist?: Song[], position?: ReturnType<typeof shuffleStep>) {
@@ -213,10 +199,12 @@ export function usePlayer() {
     error.value = ''
     try {
       const retry = key(s) === key(track.value) && !!audio.value?.error
-      const media = s.online ? await desktop.play(s.id, retry) : undefined
+      const media = s.online ? await desktop.play(s, attempt, isLiked(s), retry) : undefined
       const file =
         media?.file ?? (!s.online && s.id.startsWith('file:') ? await localAudio(s.id) : undefined)
       if (attempt !== selection) return
+      trace?.stop()
+      trace = undefined
       audio.value?.pause()
       if (playlist) queue.value = [...playlist]
       else if (s.online !== track.value.online) queue.value = s.online ? [] : [...library.value]
@@ -233,10 +221,16 @@ export function usePlayer() {
       duration.value = s.duration
       await nextTick()
       if (attempt !== selection) return
+      if (media && audio.value)
+        trace = observePlayback(
+          audio.value,
+          { id: s.id, attempt, cached: !!file, preview: media.preview },
+          desktop.reportPlayback,
+        )
       audio.value?.load()
       await start()
     } catch (e) {
-      if (attempt === selection) error.value = message(e)
+      if (!handleSessionError(e) && attempt === selection) error.value = message(e)
     } finally {
       if (attempt === selection) resolving.value = false
     }
@@ -267,93 +261,87 @@ export function usePlayer() {
     }
   }
   const activeLine = computed(() => activeLineAt(track.value.lines, time.value))
-  const status = ref<Status>({
-    configured: false,
-    loggedIn: false,
-    pending: false,
-    restore: '',
-    message: '',
-  })
-  watch(
-    () => status.value.loggedIn,
-    async (loggedIn, _, onCleanup) => {
-      if (!loggedIn) return
-      const removed = new Set<string>()
-      removedDuringImport = removed
-      onCleanup(() => {
-        removedDuringImport = undefined
-      })
-      const imported = new Map<string, Hit>()
-      try {
-        let offset = 0
-        while (true) {
-          const page = await desktop.favorites(offset)
-          if (removedDuringImport !== removed) return
-          for (const song of page.songs) imported.set(song.id, song)
-          if (!page.more) break
-          if (page.next <= offset) throw new Error('收藏分页位置无效。')
-          offset = page.next
-        }
-        const rows = new Map(saved.value.map((song) => [song.id, song]))
-        const ids = new Set(liked.value)
-        for (const [id, song] of imported) {
-          if (removed.has(id)) continue
-          rows.set(id, song)
-          ids.add('hw:' + id)
-        }
-        saved.value = [...rows.values()]
-        liked.value = [...ids]
-        persistFavorites()
-      } catch (e) {
-        if (removedDuringImport === removed) error.value = '未能导入帐号收藏：' + message(e)
-      } finally {
-        if (removedDuringImport === removed) removedDuringImport = undefined
-      }
-    },
-    { flush: 'sync' },
-  )
   let disposed = false
+  let accountChange = 0
   let poll: number | undefined
+  const accountBusy = ref(false)
+
+  function applyStatus(next: Status, logout = false) {
+    const previous = status.value
+    status.value = next
+    const leftSession =
+      previous.loggedIn && (!next.loggedIn || previous.sessionVersion !== next.sessionVersion)
+    if (!logout && !leftSession) return
+
+    ++selection
+    resolving.value = false
+    shufflePosition = undefined
+    if (!track.value.online) {
+      queue.value = queue.value.filter((song) => !song.online)
+      return
+    }
+    ++lyricVersion
+    lyricMessage.value = ''
+    trace?.stop()
+    trace = undefined
+    queue.value = [...library.value]
+    audio.value?.pause()
+    track.value = demos[0]!
+    if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
+    src.value = '/earthrise.mp3'
+    time.value = 0
+    duration.value = demos[0]!.duration
+    preview.value = false
+  }
+
+  function handleSessionError(cause: unknown) {
+    if (!(cause instanceof SessionExpiredError)) return false
+    const next = cause.status
+    if (
+      !disposed &&
+      status.value.loggedIn &&
+      !next.loggedIn &&
+      next.sessionVersion === status.value.sessionVersion
+    ) {
+      applyStatus(next)
+    }
+    return true
+  }
+
   async function refresh() {
+    const version = accountChange
+    const previous = status.value
     try {
       const next = await desktop.status()
-      if (disposed) return
-      status.value = next
+      if (disposed || accountChange !== version || previous !== status.value) return
+      applyStatus(next)
     } catch (e) {
+      if (disposed || accountChange !== version || previous !== status.value) return
       error.value = message(e)
     }
     clearTimeout(poll)
     if (!disposed && status.value.pending) poll = window.setTimeout(refresh, 950)
   }
   async function account(logout = status.value.loggedIn) {
+    if (accountBusy.value || status.value.pending) return
+    accountBusy.value = true
+    ++accountChange
+    clearTimeout(poll)
     error.value = ''
     try {
-      status.value = logout ? await desktop.logout() : await desktop.login()
-      if (logout) {
-        ++lyricVersion
-        lyricMessage.value = ''
-        ++selection
-        resolving.value = false
-        if (track.value.online) {
-          queue.value = [...library.value]
-          shufflePosition = undefined
-          audio.value?.pause()
-          track.value = demos[0]!
-          if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
-          src.value = '/earthrise.mp3'
-          time.value = 0
-          duration.value = demos[0]!.duration
-          preview.value = false
-        }
-      }
-      await refresh()
+      const next = logout ? await desktop.logout() : await desktop.login()
+      if (!disposed) applyStatus(next, logout)
     } catch (e) {
-      error.value = message(e)
+      if (!disposed) error.value = message(e)
+    } finally {
+      if (!disposed) await refresh()
+      accountBusy.value = false
     }
   }
   onMounted(refresh)
   onUnmounted(() => {
     disposed = true
+    trace?.stop()
     if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
     ++lyricVersion
     clearTimeout(timer)
@@ -374,6 +362,11 @@ export function usePlayer() {
     navigate,
     favorite,
     isLiked,
+    favoriteDisabled,
+    refreshFavorites,
+    favoritesLoading,
+    favoritesBusy,
+    favoritesReady,
     track,
     src,
     audio,
@@ -397,6 +390,7 @@ export function usePlayer() {
     libraryMessage,
     importFiles,
     status,
+    accountBusy,
     account,
   }
 }

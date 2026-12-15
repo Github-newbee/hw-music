@@ -38,6 +38,11 @@ const {
   navigate,
   favorite,
   isLiked,
+  favoriteDisabled,
+  refreshFavorites,
+  favoritesLoading,
+  favoritesBusy,
+  favoritesReady,
   track,
   src,
   audio,
@@ -61,6 +66,7 @@ const {
   libraryMessage,
   importFiles,
   status,
+  accountBusy,
   account,
 } = usePlayer()
 const filePicker = ref<HTMLInputElement>()
@@ -108,7 +114,7 @@ const navButton =
 const pillButton =
   'shrink-0 rounded-full bg-black/20 px-4 py-2 text-[13px] font-semibold text-ink hover:bg-black/30 disabled:cursor-wait disabled:opacity-70'
 const iconButton =
-  'grid size-10 shrink-0 place-items-center rounded-full text-muted hover:bg-white/8 hover:text-white aria-pressed:bg-white/12 aria-pressed:text-accent aria-pressed:[&>svg]:fill-current'
+  'grid size-10 shrink-0 place-items-center rounded-full text-muted hover:bg-white/8 hover:text-white aria-pressed:bg-white/12 aria-pressed:text-accent disabled:opacity-45 aria-pressed:[&>svg]:fill-current'
 const trackButton = 'flex min-w-0 items-center gap-3 rounded-md p-1 text-left'
 const byline = 'mt-0.5 block truncate text-xs text-muted'
 </script>
@@ -194,12 +200,12 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
             <X :size="15" />
           </button>
         </div>
-        <AccountMenu v-if="status.loggedIn" @logout="account(true)" />
+        <AccountMenu v-if="status.loggedIn" :busy="accountBusy" @logout="account(true)" />
         <button
           v-else
           :class="pillButton"
           class="ml-auto [--app-region:no-drag]"
-          :disabled="status.pending"
+          :disabled="status.pending || accountBusy"
           @click="account()"
         >
           {{
@@ -214,6 +220,7 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
         </button>
         <button
           v-if="status.restore === 'retry'"
+          :disabled="accountBusy"
           :class="pillButton"
           class="[--app-region:no-drag]"
           @click="account(true)"
@@ -269,6 +276,7 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
               :class="iconButton"
               aria-label="收藏当前歌曲"
               :aria-pressed="isLiked(track)"
+              :disabled="favoriteDisabled(track)"
               @click="favorite(track)"
             >
               <Heart class="size-[23px]" />
@@ -293,7 +301,12 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
         :current="track"
         :playing="playing"
         :logged-in="status.loggedIn"
+        :loading="favoritesLoading"
+        :busy="favoritesBusy"
+        :ready="favoritesReady"
+        :favorite-disabled="favoriteDisabled"
         :format-time="stamp"
+        @refresh="refreshFavorites"
         @play="select"
         @remove="favorite"
         @library="navigate('library')"
@@ -346,6 +359,7 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
             :class="iconButton"
             :aria-label="'收藏' + t.name"
             :aria-pressed="isLiked(t)"
+            :disabled="favoriteDisabled(t)"
             @click="favorite(t)"
           >
             <Heart class="w-5" />

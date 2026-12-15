@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 
 	"hw-music/internal/huawei"
+	"hw-music/internal/playlog"
 
 	"github.com/egoist/mygo"
 )
@@ -27,7 +29,13 @@ func Run(files fs.FS) {
 	if exe, err := os.Executable(); err == nil {
 		envPath = filepath.Join(filepath.Dir(exe), ".env")
 	}
-	service := &musicService{loginConfig: readLoginConfig(envPath), vault: credentialStore("HW Music/Huawei Music Session")}
+	playbackLog, closeLog := playlog.New()
+	defer closeLog()
+	service := &musicService{
+		loginConfig: readLoginConfig(envPath),
+		vault:       credentialStore("HW Music/Huawei Music Session"),
+		restoreLog:  playbackLog.With("request", "restore"),
+	}
 	cache := newAudioCache()
 	service.startRestore()
 	mygo.App.SetName("HW Music")
@@ -70,12 +78,8 @@ func Run(files fs.FS) {
 			case "GET /api/search":
 				offset, _ := strconv.Atoi(r.URL.Query().Get("start"))
 				result, err = huawei.Search(r.Context(), r.URL.Query().Get("q"), offset)
-			case "GET /api/favorites":
-				start, _ := strconv.Atoi(r.URL.Query().Get("start"))
-				service.mu.Lock()
-				session := service.session
-				service.mu.Unlock()
-				result, err = session.Favorites(r.Context(), start)
+			case "GET /api/favorites", "POST /api/favorites":
+				result, err = service.favorites(r, playbackLog)
 			case "GET /api/lyrics":
 				var body []byte
 				body, err = huawei.LyricText(r.Context(), r.URL.Query().Get("url"))
@@ -84,26 +88,32 @@ func Run(files fs.FS) {
 					w.Write(body)
 					return
 				}
+			case "POST /api/playback-event":
+				if !recordMediaEvent(playbackLog, r.URL.Query()) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
 			case "GET /api/play":
 				service.mu.Lock()
 				session := service.session
 				service.mu.Unlock()
-				id := r.URL.Query().Get("id")
-				key := session.AudioCacheKey(id)
-				if !r.URL.Query().Has("refresh") && cache.serve(w, key) {
-					return
-				}
 				var media *huawei.Playback
-				media, err = session.Play(r.Context(), id)
-				if err == nil {
-					cache.fill(key, *media)
-					result = media
+				media, err = cache.play(w, r, session, playbackLog)
+				service.expireSession(session, err)
+				if media == nil && err == nil {
+					return // Cache hit already wrote the multipart response.
 				}
+				result = media
 			default:
 				http.NotFound(w, r)
 				return
 			}
-			if err != nil {
+			if errors.Is(err, huawei.ErrInvalidSession) {
+				w.WriteHeader(http.StatusUnauthorized)
+				result = map[string]any{"error": err.Error(), "status": service.status()}
+			} else if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				result = map[string]string{"error": err.Error()}
 			}

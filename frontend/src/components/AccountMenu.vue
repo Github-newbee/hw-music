@@ -2,6 +2,7 @@
 import { LogOut, UserRound } from 'lucide-vue-next'
 import { ref } from 'vue'
 
+defineProps<{ busy: boolean }>()
 const emit = defineEmits<{ logout: [] }>()
 const panel = ref<HTMLElement>()
 
@@ -53,6 +54,7 @@ function logout() {
         <button
           type="button"
           class="flex min-h-10 w-full items-center gap-2.5 rounded-sm px-3 text-left text-sm font-medium text-red-400 hover:bg-white/8 focus-visible:bg-white/8"
+          :disabled="busy"
           @click="logout"
         >
           <LogOut aria-hidden="true" class="size-4" />

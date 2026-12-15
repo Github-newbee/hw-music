@@ -8,6 +8,7 @@ import (
 
 	"github.com/danieljoos/wincred"
 	"hw-music/internal/huawei"
+	"hw-music/internal/playlog"
 )
 
 // One named generic credential belongs to the current Windows user on this PC.
@@ -65,9 +66,15 @@ func (s *musicService) beginRestoreLocked() {
 	go func() {
 		blob, err := s.vault.load()
 		var session *huawei.Session
-		if err == nil && blob != nil {
-			session, err = huawei.RestoreSession(context.Background(), blob)
+		ctx := context.Background()
+		if s.restoreLog != nil {
+			ctx = playlog.With(ctx, s.restoreLog)
 		}
+		if err == nil && blob != nil {
+			session, err = huawei.RestoreSession(ctx, blob)
+		}
+		playlog.From(ctx).Info("session.check", "saved", blob != nil, "verified", session != nil,
+			"failed", err != nil, "invalid", errors.Is(err, huawei.ErrInvalidSession))
 		s.finishRestore(id, blob, session, err)
 	}()
 }
@@ -81,19 +88,54 @@ func (s *musicService) finishRestore(id uint64, blob []byte, session *huawei.Ses
 	s.restoreState = ""
 	switch {
 	case errors.Is(err, huawei.ErrInvalidSession):
-		s.message = huawei.ErrInvalidSession.Error()
-		// Another instance may have saved a new login during the network check.
-		current, readErr := s.vault.load()
-		if readErr != nil || (bytes.Equal(current, blob) && s.vault.remove() != nil) {
-			s.message += " Windows 凭据未能清除。"
-		}
+		s.discardExpiredCredentialLocked(blob, nil)
 	case err != nil:
 		s.restoreState = "retry"
 		s.message = "暂时无法验证保存的登录，请稍后重试。"
 	default:
 		s.session = session
+		if session != nil {
+			s.sessionVersion++
+		}
 		s.message = ""
 	}
+}
+
+func (s *musicService) discardExpiredCredentialLocked(blob []byte, encodeErr error) {
+	s.message = huawei.ErrInvalidSession.Error()
+	if runtime.GOOS != "windows" || s.vault == "" {
+		return
+	}
+	// Another instance may have saved a new login during the request.
+	current, readErr := s.vault.load()
+	if encodeErr != nil || readErr != nil || (bytes.Equal(current, blob) && s.vault.remove() != nil) {
+		s.message += " Windows 凭据未能清除。"
+	}
+}
+
+func (s *musicService) expireSession(session *huawei.Session, err error) bool {
+	if session == nil || !errors.Is(err, huawei.ErrInvalidSession) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session != session {
+		return false
+	}
+	s.clearSessionLocked()
+	s.discardExpiredCredentialLocked(session.Credential())
+	return true
+}
+
+func (s *musicService) clearSessionLocked() {
+	s.restoreID++
+	s.restoreState = ""
+	for _, cancel := range s.favoriteWrites {
+		cancel()
+	}
+	s.favoriteWrites = nil
+	s.session = nil
+	s.attempt = nil
 }
 
 func (s *musicService) logout() error {
@@ -102,10 +144,7 @@ func (s *musicService) logout() error {
 	if err := s.vault.remove(); err != nil {
 		return err
 	}
-	s.restoreID++
-	s.restoreState = ""
-	s.session = nil
-	s.attempt = nil
+	s.clearSessionLocked()
 	s.message = "已退出本次会话。"
 	return nil
 }

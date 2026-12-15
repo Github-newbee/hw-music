@@ -94,6 +94,32 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	if blob, err := vault.load(); err != nil || blob != nil {
 		t.Fatal("expired credential still present")
 	}
+	http.DefaultTransport = validationResponse(200)
+	other, err := huawei.RestoreSession(context.Background(), []byte(`{"token":"fixture","userId":"other"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.save(other); err != nil {
+		t.Fatal(err)
+	}
+	s = &musicService{vault: vault, session: session}
+	if !s.expireSession(session, huawei.ErrInvalidSession) {
+		t.Fatal("current session did not expire")
+	}
+	expected, err := other.Credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blob, err := vault.load(); err != nil || string(blob) != string(expected) {
+		t.Fatal("expiration affected another instance's credentials")
+	}
+	s = &musicService{vault: vault, session: other}
+	if !s.expireSession(other, huawei.ErrInvalidSession) {
+		t.Fatal("second session did not expire")
+	}
+	if blob, err := vault.load(); err != nil || blob != nil {
+		t.Fatal("expired runtime credential still present")
+	}
 	s = &musicService{vault: vault, attempt: a}
 	s.finish(a, session, "")
 	child := exec.Command(os.Args[0], "-test.run=^TestWindowsCredentialLifecycle$")

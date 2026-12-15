@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hw-music/internal/playlog"
 )
 
 const musicBase = "https://api-drcn.music.dbankcloud.cn"
@@ -28,15 +30,23 @@ type song struct {
 	Duration float64 `json:"duration"`
 }
 
-func resource(raw string) string {
+func resourceURL(raw string) (*url.URL, string) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
-		return ""
+		return nil, ""
 	}
+	host := strings.ToLower(u.Hostname())
 	for _, suffix := range []string{".tingmall.com", ".dbankcdn.cn", ".kuke.com"} {
-		if strings.HasSuffix(strings.ToLower(u.Hostname()), suffix) {
-			return raw
+		if strings.HasSuffix(host, suffix) {
+			return u, suffix[1:]
 		}
+	}
+	return nil, ""
+}
+
+func resource(raw string) string {
+	if u, _ := resourceURL(raw); u != nil {
+		return raw
 	}
 	return ""
 }
@@ -61,11 +71,16 @@ func musicRequest(ctx context.Context, method, path string, body io.Reader, toke
 		}
 		req.Header.Set("Authorization", auth)
 	}
+	log := playlog.From(ctx)
 	res, err := provider.Do(req)
 	if err != nil {
+		log.Warn("api.network_error", "timeout", errors.Is(err, context.DeadlineExceeded), "canceled", errors.Is(err, context.Canceled))
 		return errors.New("暂时无法连接华为音乐，请检查网络后重试。")
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		log.Warn("api.http_error", "http", res.StatusCode)
+	}
 	if token != "" && res.StatusCode == http.StatusUnauthorized {
 		return ErrInvalidSession
 	}
@@ -74,6 +89,7 @@ func musicRequest(ctx context.Context, method, path string, body io.Reader, toke
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 5<<20))
 	if err != nil {
+		log.Warn("api.read_error")
 		return errors.New("读取华为音乐响应失败。")
 	}
 	var envelope struct {
@@ -83,15 +99,23 @@ func musicRequest(ctx context.Context, method, path string, body io.Reader, toke
 		} `json:"result"`
 	}
 	if json.Unmarshal(data, &envelope) != nil || envelope.Result.Code == "" {
+		log.Warn("api.invalid_response")
 		return errors.New("华为音乐返回了无法识别的响应。")
 	}
 	if envelope.Result.Code != "000000" {
-		if token != "" && expiredMessage(envelope.Result.Message) {
+		code := envelope.Result.Code
+		if len(code) > 16 || strings.Trim(code, "0123456789") != "" {
+			code = "unknown"
+		}
+		expired := token != "" && expiredMessage(envelope.Result.Message)
+		log.Warn("api.denied", "http", res.StatusCode, "code", code, "expired", expired)
+		if expired {
 			return ErrInvalidSession
 		}
 		return fmt.Errorf("华为音乐未允许本次请求（业务码 %.16s）。", envelope.Result.Code)
 	}
 	if out != nil && json.Unmarshal(data, out) != nil {
+		log.Warn("api.invalid_data")
 		return errors.New("华为音乐返回的数据格式已变化。")
 	}
 	return nil
@@ -143,7 +167,7 @@ func first(values ...string) string {
 	return ""
 }
 
-func songPage(rows []json.RawMessage, offset int, more bool) map[string]any {
+func songPage(ctx context.Context, rows []json.RawMessage, offset int, more bool) map[string]any {
 	songs := make([]song, 0, len(rows))
 	for _, row := range rows {
 		var s providerSong
@@ -166,7 +190,12 @@ func songPage(rows []json.RawMessage, offset int, more bool) map[string]any {
 				artists = append(artists, n)
 			}
 		}
-		songs = append(songs, song{id, name, first(strings.Join(artists, " / "), s.ArtistName, s.SingerName), first(s.AlbumName, s.AlbumNamePair.Name, s.AlbumNamePair.AlbumName), cover, s.durationSeconds()})
+		duration := s.durationSeconds()
+		if duration == 0 {
+			playlog.From(ctx).Info("duration.missing", "song", playlog.Song(id), "durationField", len(s.Duration) > 0,
+				"extraField", len(s.ContentExInfo) > 0, "differentCodes", s.ID != "" && s.SongCode != "" && s.ID != s.SongCode)
+		}
+		songs = append(songs, song{id, name, first(strings.Join(artists, " / "), s.ArtistName, s.SingerName), first(s.AlbumName, s.AlbumNamePair.Name, s.AlbumNamePair.AlbumName), cover, duration})
 	}
 	return map[string]any{"songs": songs, "next": offset + len(rows), "more": more && len(rows) > 0}
 }
@@ -189,7 +218,7 @@ func (s *Session) Favorites(ctx context.Context, start int) (any, error) {
 	if err := s.readFavorites(ctx, start, limit, &data); err != nil {
 		return nil, err
 	}
-	return songPage(data.FavoriteInfos, start, len(data.FavoriteInfos) == limit), nil
+	return songPage(ctx, data.FavoriteInfos, start, len(data.FavoriteInfos) == limit), nil
 }
 
 func Search(ctx context.Context, q string, offset int) (any, error) {
@@ -206,7 +235,7 @@ func Search(ctx context.Context, q string, offset int) (any, error) {
 		return nil, err
 	}
 	more := strings.Trim(string(data.More), "\"")
-	return songPage(data.Songs, offset, more == "true" || more == "1"), nil
+	return songPage(ctx, data.Songs, offset, more == "true" || more == "1"), nil
 }
 
 type Playback struct {
@@ -216,7 +245,9 @@ type Playback struct {
 }
 
 func (s *Session) Play(ctx context.Context, id string) (*Playback, error) {
+	log := playlog.From(ctx)
 	if id == "" || len(id) > 128 {
+		log.Warn("resolve.invalid_id")
 		return nil, errors.New("歌曲标识无效。")
 	}
 	var data struct {
@@ -234,21 +265,25 @@ func (s *Session) Play(ctx context.Context, id string) (*Playback, error) {
 	}
 	var info struct{ ContentID, ContentCode string }
 	if len(data.SongInfo) > 0 && json.Unmarshal(unquoteObject(data.SongInfo), &info) != nil {
+		log.Warn("resolve.invalid_metadata")
 		return nil, errors.New("播放歌曲信息无效。")
 	}
 	if (info.ContentID != "" && info.ContentID != id) || (info.ContentCode != "" && info.ContentCode != id) {
+		log.Warn("resolve.id_mismatch", "contentID", info.ContentID != "" && info.ContentID != id, "contentCode", info.ContentCode != "" && info.ContentCode != id)
 		return nil, errors.New("播放资源与所选歌曲不符。")
 	}
-	raw := resource(data.FileURL)
-	if raw == "" {
+	u, cdn := resourceURL(data.FileURL)
+	if u == nil {
+		log.Warn("resolve.unavailable", "urlPresent", data.FileURL != "")
 		return nil, errors.New("华为音乐未提供可播放的标准音质资源，请检查账号权益或换一首歌。")
 	}
-	u, _ := url.Parse(raw)
 	var sources lyrics
 	for _, block := range []json.RawMessage{data.LyricAddress, data.LyricAddres, data.Lyrics} {
 		sources.collect(block, true, 0)
 	}
 	sources.collect(data.SongInfo, false, 0)
 	sources.collect(data.ContentExInfo, false, 0)
-	return &Playback{URL: raw, Preview: strings.Contains(strings.ToLower(u.Path), "/preview/"), Lyrics: sources}, nil
+	preview := strings.Contains(strings.ToLower(u.Path), "/preview/")
+	log.Info("resolve.ok", "cdn", cdn, "preview", preview)
+	return &Playback{URL: data.FileURL, Preview: preview, Lyrics: sources}, nil
 }
