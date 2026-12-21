@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"hw-music/internal/huawei"
@@ -77,7 +78,64 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	}
 	a := huawei.NewAttempt("test", "hms://redirect_uri")
 	s := &musicService{vault: vault, attempt: a}
-	s.finish(a, session, "")
+	s.finish(a, session, "", nil)
+	http.DefaultTransport = favoriteTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"000000"}}`))}, nil
+	})
+	renewed, err := huawei.RestoreSession(context.Background(), []byte(`{"token":"renewed","userId":"owner"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.session = renewed
+	s.saveRefreshedSession(renewed, session)
+	if blob, err := vault.load(); err != nil || string(blob) != `{"token":"renewed","userId":"owner"}` {
+		t.Fatal("renewed credential was not saved")
+	}
+	s.session = session
+	s.saveRefreshedSession(session, renewed)
+	s.saveRefreshedSession(renewed, session) // callback from an obsolete login
+	http.DefaultTransport = favoriteTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"990000"}}`))}, nil
+	})
+	version := s.sessionVersion
+	_, err = session.Play(context.Background(), "42")
+	if err == nil || s.expireSession(session, err) || s.session != session || s.sessionVersion != version {
+		t.Fatal("repeated refusal signed out the current account")
+	}
+	s.updateReauthorization(session, err)
+	if !s.reauthorize {
+		t.Fatal("missing reauthorization action")
+	}
+	s.attempt = a
+	s.finish(a, renewed, "", nil)
+	if blob, err := vault.load(); err != nil || string(blob) != `{"token":"renewed","userId":"owner"}` || s.session != renewed || s.sessionVersion != version || s.reauthorize {
+		t.Fatal("same-account authorization lost the queue identity or failed to replace the credential")
+	}
+	if err := vault.save(session); err != nil {
+		t.Fatal(err)
+	}
+	s = &musicService{vault: vault}
+	s.startRestore()
+	waitRestore(t, s)
+	if blob, err := vault.load(); err != nil || string(blob) != `{"token":"fixture","userId":"owner"}` || s.restoreState != "retry" || s.session != nil {
+		t.Fatal("one startup refusal must preserve the credential for retry")
+	}
+	if !s.reauthorize {
+		t.Fatal("saved login cannot be reauthorized")
+	}
+	s.attempt = a
+	s.finish(a, nil, "取消", nil)
+	if blob, err := vault.load(); err != nil || !session.MatchesCredential(blob) || s.restoreState != "retry" {
+		t.Fatal("canceled reauthorization lost the saved login")
+	}
+	s.attempt = a
+	s.finish(a, renewed, "", nil)
+	if blob, err := vault.load(); err != nil || string(blob) != `{"token":"renewed","userId":"owner"}` || s.session != renewed || s.restoreState != "" || s.reauthorize {
+		t.Fatal("reauthorization did not recover the saved login")
+	}
+	if err := vault.save(session); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		code  validationResponse
 		state string
@@ -121,7 +179,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 		t.Fatal("expired runtime credential still present")
 	}
 	s = &musicService{vault: vault, attempt: a}
-	s.finish(a, session, "")
+	s.finish(a, session, "", nil)
 	child := exec.Command(os.Args[0], "-test.run=^TestWindowsCredentialLifecycle$")
 	child.Env = append(os.Environ(), "HW_MUSIC_TEST_CHILD_TARGET="+string(vault))
 	if out, err := child.CombinedOutput(); err != nil {
@@ -135,8 +193,31 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.finishRestore(1, nil, session, nil)
-	s.finish(a, session, "")
+	s.finish(a, session, "", nil)
 	if blob, err := vault.load(); err != nil || blob != nil || s.session != nil {
 		t.Fatal("obsolete login or restore undid logout")
 	}
+	synctest.Test(t, func(t *testing.T) {
+		checks := 0
+		http.DefaultTransport = favoriteTransport(func(r *http.Request) (*http.Response, error) {
+			checks++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"000000"}}`))}, nil
+		})
+		service := &musicService{vault: vault, attempt: a, onSessionExpired: func(uint64) { t.Error("unexpected expiry") }}
+		defer service.shutdown()
+		service.finish(a, session, "", nil)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if checks != 1 {
+			t.Fatal("login did not start periodic verification")
+		}
+		if err := service.logout(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if checks != 1 {
+			t.Fatal("periodic verification continued after logout")
+		}
+	})
 }

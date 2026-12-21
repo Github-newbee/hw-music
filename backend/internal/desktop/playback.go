@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,7 +16,10 @@ func playbackLogger(log *slog.Logger, q url.Values) *slog.Logger {
 	return log.With("song", playlog.Song(q.Get("id")), "attempt", attempt)
 }
 
-func (c *audioCache) play(w http.ResponseWriter, r *http.Request, session *huawei.Session, log *slog.Logger) (*huawei.Playback, error) {
+func (c *audioCache) play(w http.ResponseWriter, r *http.Request, service *musicService, log *slog.Logger) (*huawei.Playback, error) {
+	service.mu.Lock()
+	session, recovery := service.session, service.recovery
+	service.mu.Unlock()
 	q := r.URL.Query()
 	id := q.Get("id")
 	key := session.AudioCacheKey(id)
@@ -27,11 +31,29 @@ func (c *audioCache) play(w http.ResponseWriter, r *http.Request, session *huawe
 		return nil, nil
 	}
 	log.Info("resolve", "quality", 1)
-	media, err := session.Play(playlog.With(r.Context(), log), id)
-	if err == nil {
-		c.fill(key, *media, log)
+	ctx := playlog.With(r.Context(), log)
+	media, err := session.Play(ctx, id)
+	if errors.Is(err, huawei.ErrReauthorize) {
+		if next := service.recoverRead(ctx, session, recovery, "play"); next != nil {
+			session = next
+			media, err = session.Play(ctx, id)
+			denied := errors.Is(err, huawei.ErrReauthorize)
+			if denied {
+				service.replayDenied(recovery)
+			}
+			log.Info("sso.replay", "resolved", err == nil, "denied", denied)
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
-	return media, err
+	if err != nil {
+		if !service.expireSession(session, err) {
+			service.updateReauthorization(session, err)
+		}
+		return nil, err
+	}
+	c.fill(key, *media, log)
+	return media, nil
 }
 
 // Only accept known event names and numeric fields. Never persist WebView messages or URLs.

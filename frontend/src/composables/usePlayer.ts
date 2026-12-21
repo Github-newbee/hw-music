@@ -89,6 +89,7 @@ export function usePlayer() {
     configured: false,
     loggedIn: false,
     sessionVersion: 0,
+    reauthorize: false,
     pending: false,
     restore: '',
     message: '',
@@ -269,6 +270,8 @@ export function usePlayer() {
   function applyStatus(next: Status, logout = false) {
     const previous = status.value
     status.value = next
+    if (previous.reauthorize && !next.reauthorize && next.loggedIn && !favoritesReady.value)
+      void refreshFavorites()
     const leftSession =
       previous.loggedIn && (!next.loggedIn || previous.sessionVersion !== next.sessionVersion)
     if (!logout && !leftSession) return
@@ -322,14 +325,14 @@ export function usePlayer() {
     clearTimeout(poll)
     if (!disposed && status.value.pending) poll = window.setTimeout(refresh, 950)
   }
-  async function account(logout = status.value.loggedIn) {
+  async function account(logout = status.value.loggedIn, reauthorize = false) {
     if (accountBusy.value || status.value.pending) return
     accountBusy.value = true
     ++accountChange
     clearTimeout(poll)
     error.value = ''
     try {
-      const next = logout ? await desktop.logout() : await desktop.login()
+      const next = logout ? await desktop.logout() : await desktop.login(reauthorize)
       if (!disposed) applyStatus(next, logout)
     } catch (e) {
       if (!disposed) error.value = message(e)
@@ -338,9 +341,17 @@ export function usePlayer() {
       accountBusy.value = false
     }
   }
+  function syncSession(version: number) {
+    if (!disposed && status.value.loggedIn && version === status.value.sessionVersion)
+      void refresh()
+  }
+  const offSessionExpired = desktop.onSessionExpired(syncSession)
+  const offReauthorize = desktop.onReauthorize(syncSession)
   onMounted(refresh)
   onUnmounted(() => {
     disposed = true
+    offSessionExpired?.()
+    offReauthorize?.()
     trace?.stop()
     if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value)
     ++lyricVersion

@@ -50,16 +50,55 @@ func resource(raw string) string {
 	}
 	return ""
 }
-func musicPost(ctx context.Context, path string, payload any, token string, out any) error {
+
+var errSessionDenied = errors.New("华为音乐未允许本次请求（业务码 990000）。")
+
+// ErrReauthorize is a recovery suggestion, not proof of an expired session.
+var ErrReauthorize = fmt.Errorf("%w 可重新扫码授权。", errSessionDenied)
+
+func verifyRefusal(ctx context.Context, token string, err error) error {
+	if !errors.Is(err, errSessionDenied) {
+		return err
+	}
+	probe := checkSession(ctx, token)
+	switch {
+	case errors.Is(probe, ErrInvalidSession):
+		return ErrInvalidSession
+	case errors.Is(probe, errSessionDenied):
+		return ErrReauthorize
+	default:
+		return err
+	}
+}
+
+func musicPost(ctx context.Context, path string, payload any, session *Session, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return musicRequest(ctx, http.MethodPost, path, bytes.NewReader(body), token, out)
+	return musicRequest(ctx, http.MethodPost, path, body, session, out)
 }
 
-func musicRequest(ctx context.Context, method, path string, body io.Reader, token string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, musicBase+path, body)
+func musicRequest(ctx context.Context, method, path string, body []byte, session *Session, out any) error {
+	token := session.currentToken()
+	err := verifyRefusal(ctx, token, sendMusic(ctx, method, path, body, token, out))
+	if !errors.Is(err, ErrInvalidSession) || session == nil || session.renewal == nil {
+		return err
+	}
+	if err := session.refresh(ctx, token); err != nil {
+		return err
+	}
+	// Only replay the explicitly rejected request, never a lost write or the
+	// entire check/write/verify sequence.
+	return sendMusic(ctx, method, path, body, session.currentToken(), out)
+}
+
+func sendMusic(ctx context.Context, method, path string, body []byte, token string, out any) error {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, musicBase+path, reader)
 	if err != nil {
 		return err
 	}
@@ -107,12 +146,17 @@ func musicRequest(ctx context.Context, method, path string, body io.Reader, toke
 		if len(code) > 16 || strings.Trim(code, "0123456789") != "" {
 			code = "unknown"
 		}
-		expired := token != "" && expiredMessage(envelope.Result.Message)
-		log.Warn("api.denied", "http", res.StatusCode, "code", code, "expired", expired)
+		reason := denialReason(envelope.Result.Message)
+		expired := token != "" && reason == "expired"
+		log.Warn("api.denied", "http", res.StatusCode, "code", code, "expired", expired,
+			"reason", reason, "historyProbe", path == historyPath)
 		if expired {
 			return ErrInvalidSession
 		}
-		return fmt.Errorf("华为音乐未允许本次请求（业务码 %.16s）。", envelope.Result.Code)
+		if token != "" && code == "990000" {
+			return errSessionDenied
+		}
+		return fmt.Errorf("华为音乐未允许本次请求（业务码 %.16s）。", code)
 	}
 	if out != nil && json.Unmarshal(data, out) != nil {
 		log.Warn("api.invalid_data")
@@ -200,22 +244,53 @@ func songPage(ctx context.Context, rows []json.RawMessage, offset int, more bool
 	return map[string]any{"songs": songs, "next": offset + len(rows), "more": more && len(rows) > 0}
 }
 
-func (s *Session) readFavorites(ctx context.Context, start, limit int, out any) error {
-	if s == nil {
-		return errors.New("请先登录华为音乐。")
-	}
-	return musicPost(ctx, "/music-userbehavior-service/v3/service/favorite/simple/all", map[string]any{
+const favoritesListPath = "/music-userbehavior-service/v3/service/favorite/simple/all"
+
+func (s *Session) favoriteQuery(start, limit int) map[string]any {
+	return map[string]any{
 		"targetSnsUserID": s.userID, "start": start, "limit": limit, "contentTypes": []int{1},
-	}, s.token, out)
+	}
+}
+
+// Check renews a due grant or reads one favorite without loading the library.
+func (s *Session) Check(ctx context.Context) error {
+	if r := s.renewal; r != nil {
+		r.mu.Lock()
+		if !r.next.IsZero() && !time.Now().Before(r.next) {
+			token := s.token
+			r.next = time.Time{} // One scheduled attempt per grant, even on failure.
+			r.mu.Unlock()
+			if err := s.refresh(ctx, token); err != nil {
+				// A rejected refresh grant does not invalidate the current music token.
+				return errors.New("未能提前续期，已保留当前音乐会话。")
+			}
+			return nil
+		}
+		r.mu.Unlock()
+	}
+	body, err := json.Marshal(s.favoriteQuery(0, 1))
+	if err != nil {
+		return err
+	}
+	token := s.currentToken()
+	err = verifyRefusal(ctx, token, sendMusic(ctx, http.MethodPost, favoritesListPath, body, token, nil))
+	if errors.Is(err, ErrInvalidSession) && s.renewal != nil {
+		// A successful renewal has already verified the replacement token.
+		return s.refresh(ctx, token)
+	}
+	return err
 }
 
 func (s *Session) Favorites(ctx context.Context, start int) (any, error) {
 	if start < 0 || start > 1000000 {
 		return nil, errors.New("收藏分页位置无效。")
 	}
+	if s == nil {
+		return nil, errors.New("请先登录华为音乐。")
+	}
 	const limit = 50
 	var data struct{ FavoriteInfos []json.RawMessage }
-	if err := s.readFavorites(ctx, start, limit, &data); err != nil {
+	if err := musicPost(ctx, favoritesListPath, s.favoriteQuery(start, limit), s, &data); err != nil {
 		return nil, err
 	}
 	return songPage(ctx, data.FavoriteInfos, start, len(data.FavoriteInfos) == limit), nil
@@ -230,7 +305,7 @@ func Search(ctx context.Context, q string, offset int) (any, error) {
 		Songs []json.RawMessage `json:"songSimpleInfos"`
 		More  json.RawMessage   `json:"hasNextPage"`
 	}
-	err := musicPost(ctx, "/music-search-service/v10/service/fuzzysearch", map[string]string{"contentType": "1", "correct": "1", "queryWord": q, "start": strconv.Itoa(offset), "limit": "20"}, "", &data)
+	err := musicPost(ctx, "/music-search-service/v10/service/fuzzysearch", map[string]string{"contentType": "1", "correct": "1", "queryWord": q, "start": strconv.Itoa(offset), "limit": "20"}, nil, &data)
 	if err != nil {
 		return nil, err
 	}
@@ -255,11 +330,7 @@ func (s *Session) Play(ctx context.Context, id string) (*Playback, error) {
 		SongInfo                                         json.RawMessage
 		LyricAddress, LyricAddres, Lyrics, ContentExInfo json.RawMessage
 	}
-	var token string
-	if s != nil {
-		token = s.token
-	}
-	err := musicPost(ctx, "/music-play-service/v3/service/file/bycontentcode", map[string]string{"contentType": "1", "contentCode": id, "qualityType": "1"}, token, &data)
+	err := musicPost(ctx, "/music-play-service/v3/service/file/bycontentcode", map[string]string{"contentType": "1", "contentCode": id, "qualityType": "1"}, s, &data)
 	if err != nil {
 		return nil, err
 	}

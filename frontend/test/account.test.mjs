@@ -33,10 +33,10 @@ const unauthorized = () =>
 
 async function mountPlayer(t, request) {
   t.mock.method(globalThis, 'fetch', async (url, { method }) => {
-    const path = new URL(url, 'http://localhost').pathname
+    const { pathname: path, searchParams } = new URL(url, 'http://localhost')
     if (path === '/api/favorites' && method === 'GET')
       return Response.json({ songs: [cloud], more: false })
-    return request(path)
+    return request(path, searchParams)
   })
   let player
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
@@ -102,6 +102,78 @@ test('混合队列播放本地歌曲时退出，换帐号后切歌不再访问�
   assert.equal(player.track.value.id, second.id)
 })
 
+test('播放和收藏连续被拒时保留登录、云端收藏和混合队列', async (t) => {
+  let plays = 0
+  const player = await mountPlayer(t, (path) => {
+    if (path === '/api/status') return Response.json(signedIn)
+    if (path === '/api/play') plays++
+    return Response.json({ error: '华为音乐未允许本次请求（业务码 990000）。' }, { status: 400 })
+  })
+  player.navigate('library')
+  const [first, second] = player.visibleTracks.value
+  await player.select(first, [first, cloud, second])
+  player.time.value = 12
+  player.step(1)
+  await setImmediate()
+  assert.match(player.error.value, /990000/)
+  await player.favorite(cloud)
+  assert.match(player.error.value, /取消收藏失败.*990000/)
+  assert.ok(player.status.value.loggedIn)
+  assert.ok(player.isLiked(cloud))
+  assert.equal(player.track.value.id, first.id)
+  assert.equal(player.time.value, 12)
+  player.step(1)
+  await setImmediate()
+  assert.equal(plays, 2)
+})
+
+test('跨接口拒绝后重新扫码，取消和同帐号成功均保留当前歌曲、进度和队列', async (t) => {
+  let notify
+  window.mygo = {
+    on(event, listener) {
+      if (event === 'session-reauthorize') notify = listener
+    },
+  }
+  t.after(() => {
+    delete window.mygo
+  })
+  let status = signedIn
+  const calls = []
+  const player = await mountPlayer(t, (path, params) => {
+    if (path === '/api/login') {
+      calls.push(params.get('reauthorize'))
+      return Response.json({ ...status, pending: true })
+    }
+    calls.push(path)
+    if (path === '/api/play') return Response.json({ url: 'https://example.org/music', lyrics: {} })
+    return Response.json(status)
+  })
+  player.navigate('library')
+  const [local] = player.visibleTracks.value
+  await player.select(cloud, [cloud, local])
+  player.time.value = 23
+  status = { ...signedIn, reauthorize: true }
+  notify(0)
+  await setImmediate()
+  assert.ok(!player.status.value.reauthorize)
+  notify(1)
+  await setImmediate()
+  assert.ok(player.status.value.reauthorize)
+  await player.account(false, true)
+  assert.ok(player.status.value.reauthorize)
+  status = signedIn
+  await player.account(false, true)
+  assert.ok(!player.status.value.reauthorize)
+  assert.equal(calls.filter((value) => value === '1').length, 2)
+  assert.ok(!calls.includes('/api/logout'))
+  assert.equal(player.track.value.id, cloud.id)
+  assert.equal(player.time.value, 23)
+  assert.ok(player.isLiked(cloud))
+  player.step(1)
+  await setImmediate()
+  assert.equal(player.track.value.id, local.id)
+})
+
 test('网络错误保留帐号，收藏确认失效后清空爱心并回到游客状态', async (t) => {
   let offline = true
   const player = await mountPlayer(t, (path) => {
@@ -118,6 +190,39 @@ test('网络错误保留帐号，收藏确认失效后清空爱心并回到游�
   assert.equal(player.status.value.loggedIn, false)
   assert.equal(player.status.value.message, expired.message)
   assert.equal(player.isLiked(cloud), false)
+})
+
+test('后台检查只同步当前会话的失效通知，不中断本地歌曲', async (t) => {
+  let notify
+  window.mygo = {
+    on(event, listener) {
+      if (event === 'session-expired') notify = listener
+      return () => {
+        notify = undefined
+      }
+    },
+  }
+  t.after(() => {
+    delete window.mygo
+  })
+  let status = signedIn
+  const player = await mountPlayer(t, () => Response.json(status))
+  player.navigate('library')
+  const [local] = player.visibleTracks.value
+  await player.select(local, [local, cloud])
+  player.time.value = 15
+  status = expired
+  notify(0)
+  await setImmediate()
+  assert.ok(player.status.value.loggedIn)
+  assert.ok(player.isLiked(cloud))
+  notify(1)
+  await setImmediate()
+  assert.equal(player.status.value.loggedIn, false)
+  assert.equal(player.status.value.message, expired.message)
+  assert.equal(player.isLiked(cloud), false)
+  assert.equal(player.track.value.id, local.id)
+  assert.equal(player.time.value, 15)
 })
 
 test('旧播放请求的失效响应不能登出新帐号', async (t) => {

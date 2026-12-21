@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"hw-music/internal/huawei"
 	"hw-music/internal/playlog"
 )
 
@@ -27,6 +28,7 @@ func (s *musicService) favorites(r *http.Request, log *slog.Logger) (any, error)
 	var result any
 	var id string
 	if r.Method == http.MethodGet {
+		recovery := s.recovery
 		s.mu.Unlock()
 		start, parseErr := strconv.Atoi(q.Get("start"))
 		if parseErr != nil {
@@ -34,6 +36,18 @@ func (s *musicService) favorites(r *http.Request, log *slog.Logger) (any, error)
 		}
 		ctx := playlog.With(r.Context(), log.With("request", "favorites", "start", start))
 		result, err = session.Favorites(ctx, start)
+		if errors.Is(err, huawei.ErrReauthorize) {
+			if next := s.recoverRead(ctx, session, recovery, "favorites"); next != nil {
+				session = next
+				result, err = session.Favorites(ctx, start)
+				if errors.Is(err, huawei.ErrReauthorize) {
+					s.replayDenied(recovery)
+				}
+			} else if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			s.updateReauthorization(session, err)
+		}
 	} else {
 		id = q.Get("id")
 		target := q.Get("liked")
@@ -59,9 +73,21 @@ func (s *musicService) favorites(r *http.Request, log *slog.Logger) (any, error)
 	if s.expireSession(session, err) {
 		return nil, err
 	}
+	if r.Method == http.MethodPost && errors.Is(err, huawei.ErrReauthorize) {
+		s.mu.Lock()
+		recovering := s.requestRecoveryLocked(session, "favorites")
+		s.mu.Unlock()
+		if !recovering {
+			s.updateReauthorization(session, err)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.session != session {
+		// An in-flight read remains valid after a same-account SSO rotation.
+		if r.Method == http.MethodGet && err == nil && s.session != nil && s.sessionVersion == version {
+			return result, nil
+		}
 		return nil, errAccountChanged
 	}
 	if r.Method == http.MethodPost {

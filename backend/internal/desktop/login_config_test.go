@@ -9,6 +9,7 @@ import (
 )
 
 func TestReadLoginConfig(t *testing.T) {
+	t.Setenv("HW_MUSIC_CLIENT_SECRET", "")
 	for _, key := range []string{"HW_MUSIC_CLIENT_ID", "HW_MUSIC_REDIRECT_URI"} {
 		t.Setenv(key, "") // Restore the original value after explicitly unsetting it.
 		if err := os.Unsetenv(key); err != nil {
@@ -19,13 +20,17 @@ func TestReadLoginConfig(t *testing.T) {
 	if cfg := readLoginConfig(path); cfg.err != nil || huawei.Configured(cfg.id, cfg.redirect) {
 		t.Fatal("missing .env must leave login unconfigured without a startup error")
 	}
-	if err := os.WriteFile(path, []byte("\xef\xbb\xbf# desktop config\r\nHW_MUSIC_CLIENT_ID='file-client'\r\nHW_MUSIC_REDIRECT_URI=hms://redirect_uri\r\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("\xef\xbb\xbf# desktop config\r\nHW_MUSIC_CLIENT_ID='file-client'\r\nHW_MUSIC_REDIRECT_URI=hms://redirect_uri\r\nHW_MUSIC_CLIENT_SECRET=not-allowed\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if cfg := readLoginConfig(path); cfg.err != nil || cfg.id != "file-client" || cfg.redirect != "hms://redirect_uri" || !huawei.Configured(cfg.id, cfg.redirect) {
+	if cfg := readLoginConfig(path); cfg.err != nil || cfg.id != "file-client" || cfg.redirect != "hms://redirect_uri" || cfg.clientSecret != "" || !huawei.Configured(cfg.id, cfg.redirect) {
 		t.Fatal("could not configure login from the local Windows .env", cfg.err)
 	}
 	t.Setenv("HW_MUSIC_CLIENT_ID", "process-client")
+	t.Setenv("HW_MUSIC_CLIENT_SECRET", "process-secret")
+	if cfg := readLoginConfig(path); cfg.clientSecret != "process-secret" || os.Getenv("HW_MUSIC_CLIENT_SECRET") != "" {
+		t.Fatal("application secret must not be inherited by child processes")
+	}
 	if cfg := readLoginConfig(path); cfg.err != nil || cfg.id != "process-client" || cfg.redirect != "hms://redirect_uri" {
 		t.Fatal("process environment must override only the provided value", cfg.err)
 	}

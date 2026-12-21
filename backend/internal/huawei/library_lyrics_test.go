@@ -11,7 +11,7 @@ import (
 func TestFavoritesPage(t *testing.T) {
 	old := provider
 	t.Cleanup(func() { provider = old })
-	s := &Session{"test-token", "owner"}
+	s := &Session{token: "test-token", userID: "owner"}
 	calls := 0
 	provider = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		calls++

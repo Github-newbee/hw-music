@@ -72,7 +72,7 @@ func TestSetFavorite(t *testing.T) {
 			})}
 			var output bytes.Buffer
 			ctx := playlog.With(context.Background(), slog.New(slog.NewJSONHandler(&output, nil)))
-			err := (&Session{"private-token", "private-user"}).SetFavorite(ctx, id, tc.liked)
+			err := (&Session{token: "private-token", userID: "private-user"}).SetFavorite(ctx, id, tc.liked)
 			if (err == nil) != tc.ok || (tc.write == "" && writes != 0) || (tc.write != "" && writes != 1) || reads != writes+1 {
 				t.Fatalf("reads=%d writes=%d error=%v", reads, writes, err)
 			}
@@ -100,7 +100,7 @@ func TestFavoriteRefusesInvalidOrExpiredSession(t *testing.T) {
 	if (*Session)(nil).SetFavorite(ctx, "42", true) == nil {
 		t.Fatal("guest wrote to cloud")
 	}
-	s := &Session{"test", "user"}
+	s := &Session{token: "test", userID: "user"}
 	for _, id := range []string{"", "file:123", " 42", strings.Repeat("x", 129)} {
 		if s.SetFavorite(ctx, id, false) == nil {
 			t.Fatal("invalid ID accepted")

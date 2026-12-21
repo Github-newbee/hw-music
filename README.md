@@ -42,6 +42,10 @@ HW_MUSIC_REDIRECT_URI=https://your-app.example/oauth/callback
 
 也可以设置同名 Windows 用户环境变量，优先于 `.env`。升级或迁移前请备份 `.env`，不要提交或随安装包分发。
 
+**默认免扫码恢复**：无需应用密钥。扫码登录后，客户端在本次运行期间按需恢复同一帐号。重启后仍可使用已保存的有效登录；如需重新启用免扫码恢复，点「重新扫码」并使用原帐号。
+
+**标准续期（可选）**：[华为的刷新接口](https://developer.huawei.com/consumer/cn/doc/development/HMSCore-References/account-obtain-token_hms_reference-0000001050048618)要求匹配 Client ID 的 Client Secret。仅限自有应用的受信任本机调试：通过启动进程的环境变量 `HW_MUSIC_CLIENT_SECRET` 注入密钥，再扫码登录。配置密钥后使用标准续期，不同时启用免扫码恢复。客户端不从 `.env` 读取该密钥，不要把它写入脚本、发给他人或随安装包分发。
+
 <details>
 <summary>本机调试：复测听澜的扫码流程</summary>
 
@@ -55,11 +59,30 @@ HW_MUSIC_REDIRECT_URI=hms://redirect_uri
 </details>
 
 <details>
+<summary>免扫码恢复如何工作？</summary>
+
+扫码后，客户端保留隔离的临时浏览器会话，退出帐号或关闭程序时释放。每 15 分钟只读检查一次音乐会话，连续两轮被拒且未恢复时暂停后台检查。
+
+只有播放、收藏或后台检查与最近播放复核都返回 `990000` 时，才尝试免交互授权，最多等 25 秒接收回调。并发请求共用一次授权，原帐号验证通过后仅重试被拒的歌曲或收藏列表当前页一次，不自动重放收藏写入。
+
+每轮结束后冷却 5 分钟。冷却结束不会主动授权，只有再次确认跨接口拒绝才会开始下一轮。连续两轮恢复失败、需要交互、授权被拒或帐号不一致时停止自动恢复，保留当前登录，请用原帐号重新扫码。
+
+在 `playback.log` 中查看 `sso.request` 的触发来源、`sso.cooldown` 的剩余冷却时间和 `sso.result` 的授权结果。`outcome=verified` 表示已验证新音乐会话，`sso.tokens` 的 `oauthChanged` 和 `musicChanged` 仅表示两种令牌是否变化。`sso.replay` 的 `resolved=true` 表示重新取得播放地址，实际开始播放看同一 `attempt` 的 `media.playing`。
+
+</details>
+
+<details>
 <summary>登录、播放或收藏同步失败怎么办？</summary>
 
-- 临时断网后点击「重试验证」。播放或同步收藏时若确认登录失效，客户端会退出该帐号，请重新扫码。退出时会从播放队列移除在线歌曲，正在播放的本地歌曲不受影响。
+- 如自动恢复未通过，点击「重新扫码」，用原帐号授权即可保留播放队列和进度。取消、扫码失败或使用其他帐号都不会替换原登录。
+- 日志中 `api.denied` 的 `historyProbe` 标记是否为最近播放验证请求。`reason` 仅记录错误描述的分类，如 `auth`（认证相关）、`permission`（权限相关）、`rate_limit`（限流）、`empty`（无描述）或 `other`（无法归类），不保存原文。
+- 配置标准续期后每 5 分钟只读检查一次。扫码获得刷新令牌时，客户端通常会在华为帐号访问令牌到期前 5 分钟续期。提前续期失败不会清除当前音乐会话。服务明确提示登录失效时仍会尝试续期，成功后重试一次被拒绝的播放或收藏请求。刷新令牌不写入磁盘，重启后需重新扫码才能恢复标准续期。
+- `oauth.login` 中的 `refreshConfigured`、`refreshIssued` 分别表示已配置应用密钥、收到刷新令牌。`accessExpiresInSeconds` 为本次访问令牌有效秒数，`known: false` 表示未知。刷新返回 `invalid_response` 时，`response` 区分空响应、截断、格式或类型错误及响应过大，不记录原文。
+- 启动时无法验证保存的登录，可点击「重试验证」，也可用原帐号「重新扫码」，无需先退出。若要更换帐号，先点击「退出账号」。退出时会从播放队列移除在线歌曲，正在播放的本地歌曲不受影响。
 - 收藏变更经云端确认后才更新爱心。同步失败时保留原状态，刷新云端收藏后再试。
 - 按 `Win + R`，打开 `%LOCALAPPDATA%\HW Music\logs`，按出错时间查看 `playback.log`。`song` 标识同一首歌，`attempt` 区分播放尝试。日志仅保存在本机，不含歌名、帐号、令牌或播放链接。
+- `session.check` 中 `request` 为 `periodic` 表示后台检查。`session.expiry` 的 `remainingSeconds` 是扫码或续期时根据音乐服务返回值估算的剩余秒数；`known: false` 表示无法确定。
+- 续期失败时，查看同一时段的 `session.refresh`。`refreshStage` 为 `oauth` 表示华为帐号令牌兑换失败，`oauth.refresh` 中的 `http`、`code` 和 `subCode` 分别为 HTTP 状态、错误类别或主错误码、子错误码。可查阅[华为错误码说明](https://developer.huawei.com/consumer/cn/doc/development/HMSCore-Guides/open-platform-error-0000001053869182)。`music_login` 表示音乐会话建立失败，`verify` 表示新会话验证失败。`accessExpiresInSeconds` 是华为帐号访问令牌的有效秒数，不代表音乐会话时长。
 
 </details>
 

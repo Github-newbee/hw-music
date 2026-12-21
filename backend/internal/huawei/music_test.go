@@ -71,7 +71,7 @@ func TestAuthorizedPlayback(t *testing.T) {
 		t.Fatal("unexpected endpoint")
 		return nil, nil
 	})}
-	token, err := a.Exchange("test-code")
+	token, err := a.Exchange(context.Background(), "test-code", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +117,27 @@ func TestHuaweiScanCallback(t *testing.T) {
 		{"hms://user@redirect_uri?state=expected&code=valid", false, ""},
 	} {
 		u, err := url.Parse(tc.raw)
-		if err != nil || a.Callback(u) != tc.match || (tc.match && a.CallbackCode(tc.raw, u) != tc.code) {
+		code, _ := a.CallbackResult(tc.raw, u)
+		if err != nil || a.Callback(u) != tc.match || code != tc.code {
 			t.Errorf("unexpected callback handling for %q", tc.raw)
+		}
+	}
+}
+
+func TestSilentCallbackClassification(t *testing.T) {
+	a := Attempt{redirect: huaweiAppRedirect, state: "expected"}
+	for query, want := range map[string]string{
+		"state=expected&error=login_required":             "interaction_required",
+		"state=expected&error=consent_required":           "interaction_required",
+		"state=expected&error=private":                    "refused",
+		"state=wrong&error=login_required":                "invalid_callback",
+		"state=expected&code=private&error=access_denied": "invalid_callback",
+		"state=expected&error=login_required&error=other": "invalid_callback",
+	} {
+		raw := huaweiAppRedirect + "?" + query
+		u, _ := url.Parse(raw)
+		if code, outcome := a.CallbackResult(raw, u); code != "" || outcome != want {
+			t.Errorf("unexpected callback result for %s", query)
 		}
 	}
 }

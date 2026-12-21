@@ -11,7 +11,7 @@ import (
 func TestRestoreSession(t *testing.T) {
 	old := provider
 	t.Cleanup(func() { provider = old })
-	original := &Session{"test-session", "test-owner"}
+	original := &Session{token: "test-session", userID: "test-owner"}
 	blob, err := original.Credential()
 	if err != nil {
 		t.Fatal(err)
@@ -24,6 +24,7 @@ func TestRestoreSession(t *testing.T) {
 	}{
 		{"valid", 200, `{"result":{"resultCode":"000000"},"contentSimpleInfos":[]}`, false, true},
 		{"expired", 401, `{}`, true, false},
+		{"single history refusal is retryable", 200, `{"result":{"resultCode":"990000"}}`, false, false},
 		{"business expiry", 200, `{"result":{"resultCode":"990006","resultMessage":"Token has expired"}}`, true, false},
 		{"permission", 403, `{}`, false, false},
 		{"unavailable", 503, `{}`, false, false},

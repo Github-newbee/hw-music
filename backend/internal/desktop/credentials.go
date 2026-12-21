@@ -2,13 +2,13 @@ package desktop
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"runtime"
 
-	"github.com/danieljoos/wincred"
 	"hw-music/internal/huawei"
 	"hw-music/internal/playlog"
+
+	"github.com/danieljoos/wincred"
 )
 
 // One named generic credential belongs to the current Windows user on this PC.
@@ -62,14 +62,12 @@ func (s *musicService) beginRestoreLocked() {
 	s.restoreID++
 	id := s.restoreID
 	s.restoreState = "checking"
+	s.reauthorize = false
 	s.message = "正在验证保存的登录…"
 	go func() {
 		blob, err := s.vault.load()
 		var session *huawei.Session
-		ctx := context.Background()
-		if s.restoreLog != nil {
-			ctx = playlog.With(ctx, s.restoreLog)
-		}
+		ctx := s.sessionContext("restore")
 		if err == nil && blob != nil {
 			session, err = huawei.RestoreSession(ctx, blob)
 		}
@@ -91,13 +89,20 @@ func (s *musicService) finishRestore(id uint64, blob []byte, session *huawei.Ses
 		s.discardExpiredCredentialLocked(blob, nil)
 	case err != nil:
 		s.restoreState = "retry"
+		s.reauthorize = blob != nil
 		s.message = "暂时无法验证保存的登录，请稍后重试。"
+		if s.reauthorize {
+			s.message = "无法验证保存的登录。请重试验证，或用原帐号重新扫码。"
+		}
 	default:
-		s.session = session
 		if session != nil {
-			s.sessionVersion++
+			s.activateSessionLocked(session, nil)
 		}
 		s.message = ""
+		if session != nil && s.loginConfig.useSSO() {
+			s.reauthorize = true
+			s.message = "已恢复登录。用原帐号重新扫码可启用按需恢复。"
+		}
 	}
 }
 
@@ -110,6 +115,25 @@ func (s *musicService) discardExpiredCredentialLocked(blob []byte, encodeErr err
 	current, readErr := s.vault.load()
 	if encodeErr != nil || readErr != nil || (bytes.Equal(current, blob) && s.vault.remove() != nil) {
 		s.message += " Windows 凭据未能清除。"
+	}
+}
+
+func (s *musicService) saveRefreshedSession(current, previous *huawei.Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session != current || runtime.GOOS != "windows" || s.vault == "" {
+		return
+	}
+	// Do not overwrite a different login saved by another process.
+	before, err := previous.Credential()
+	if err != nil {
+		return
+	}
+	saved, err := s.vault.load()
+	if err == nil && bytes.Equal(saved, before) {
+		if err := s.vault.save(current); err != nil {
+			s.message = "已续期，但 Windows 凭据保存失败。关闭后需重新扫码。"
+		}
 	}
 }
 
@@ -128,14 +152,31 @@ func (s *musicService) expireSession(session *huawei.Session, err error) bool {
 }
 
 func (s *musicService) clearSessionLocked() {
+	if s.cancelCheck != nil {
+		s.cancelCheck()
+		s.cancelCheck = nil
+	}
+	s.recovery = nil
 	s.restoreID++
 	s.restoreState = ""
+	if s.cancelLogin != nil {
+		s.cancelLogin()
+		s.cancelLogin = nil
+	}
+	s.cancelFavoriteWritesLocked()
+	if s.session != nil {
+		s.session.StopRefresh()
+	}
+	s.session = nil
+	s.reauthorize = false
+	s.attempt = nil
+}
+
+func (s *musicService) cancelFavoriteWritesLocked() {
 	for _, cancel := range s.favoriteWrites {
 		cancel()
 	}
 	s.favoriteWrites = nil
-	s.session = nil
-	s.attempt = nil
 }
 
 func (s *musicService) logout() error {

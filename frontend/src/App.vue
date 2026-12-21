@@ -200,7 +200,11 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
             <X :size="15" />
           </button>
         </div>
-        <AccountMenu v-if="status.loggedIn" :busy="accountBusy" @logout="account(true)" />
+        <AccountMenu
+          v-if="status.loggedIn"
+          :busy="accountBusy || status.pending"
+          @logout="account(true)"
+        />
         <button
           v-else
           :class="pillButton"
@@ -220,7 +224,7 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
         </button>
         <button
           v-if="status.restore === 'retry'"
-          :disabled="accountBusy"
+          :disabled="accountBusy || status.pending"
           :class="pillButton"
           class="[--app-region:no-drag]"
           @click="account(true)"
@@ -228,8 +232,19 @@ const byline = 'mt-0.5 block truncate text-xs text-muted'
           退出账号
         </button>
       </header>
-      <div role="status">
-        <p v-if="status.message" class="px-8 py-1 text-sm wrap-anywhere text-ink compact:px-4">
+      <div role="status" class="shrink-0">
+        <div
+          v-if="status.reauthorize && !status.pending"
+          class="flex items-center gap-3 px-8 py-1 text-sm text-ink compact:px-4"
+        >
+          <span class="wrap-anywhere">
+            {{ status.message || '华为音乐连续拒绝请求。用原帐号重新扫码可保留播放队列。' }}
+          </span>
+          <button :class="pillButton" :disabled="accountBusy" @click="account(false, true)">
+            重新扫码
+          </button>
+        </div>
+        <p v-else-if="status.message" class="px-8 py-1 text-sm wrap-anywhere text-ink compact:px-4">
           {{ status.message }}
         </p>
       </div>

@@ -24,6 +24,9 @@ func newWindow(options mygo.WindowOptions) *mygo.Window {
 	return window
 }
 
+var sessionExpired = mygo.NewEvent[uint64]("session-expired")
+var sessionReauthorize = mygo.NewEvent[uint64]("session-reauthorize")
+
 func Run(files fs.FS) {
 	var envPath string
 	if exe, err := os.Executable(); err == nil {
@@ -34,10 +37,10 @@ func Run(files fs.FS) {
 	service := &musicService{
 		loginConfig: readLoginConfig(envPath),
 		vault:       credentialStore("HW Music/Huawei Music Session"),
-		restoreLog:  playbackLog.With("request", "restore"),
+		sessionLog:  playbackLog,
 	}
+	playbackLog.Info("sso.config", "enabled", service.loginConfig.useSSO())
 	cache := newAudioCache()
-	service.startRestore()
 	mygo.App.SetName("HW Music")
 	mygo.App.WhenReady(func() {
 		mux := http.NewServeMux()
@@ -50,7 +53,25 @@ func Run(files fs.FS) {
 		})
 		window.SetWindowButtonsTheme(mygo.ThemeDark)
 		lyrics := &lyricsWindow{player: window}
-		window.OnClosed(lyrics.close)
+		service.onSessionExpired = func(version uint64) {
+			mygo.RunOnMain(func() {
+				if !window.IsDestroyed() {
+					_ = sessionExpired.Emit(window, version)
+				}
+			})
+		}
+		service.onReauthorize = func(version uint64) {
+			mygo.RunOnMain(func() {
+				if !window.IsDestroyed() {
+					_ = sessionReauthorize.Emit(window, version)
+				}
+			})
+		}
+		window.OnClosed(func() {
+			service.shutdown()
+			lyrics.close()
+		})
+		service.startRestore()
 		window.Page().OnDidNavigate(func(string) { lyrics.close() })
 		mux.Handle("/", mygo.FileServer(files))
 		mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +91,7 @@ func Run(files fs.FS) {
 				err = lyrics.update(params.Get("action"), params.Get("channel"), params.Get("region"))
 				result = struct{}{}
 			case "POST /api/login":
-				err = service.login(window)
+				err = service.login(window, r.URL.Query().Get("reauthorize") == "1")
 				result = service.status()
 			case "POST /api/logout":
 				err = service.logout()
@@ -96,12 +117,8 @@ func Run(files fs.FS) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			case "GET /api/play":
-				service.mu.Lock()
-				session := service.session
-				service.mu.Unlock()
 				var media *huawei.Playback
-				media, err = cache.play(w, r, session, playbackLog)
-				service.expireSession(session, err)
+				media, err = cache.play(w, r, service, playbackLog)
 				if media == nil && err == nil {
 					return // Cache hit already wrote the multipart response.
 				}

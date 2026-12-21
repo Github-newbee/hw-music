@@ -17,7 +17,7 @@ const favoritePath = "/music-userbehavior-service/v1/service/favorite/"
 func (s *Session) favoriteExists(ctx context.Context, id string) (bool, error) {
 	q := url.Values{"contentType": {"1"}, "contentID": {id}}
 	var result struct{ Exist json.RawMessage }
-	if err := musicRequest(ctx, http.MethodGet, favoritePath+"simple/exist?"+q.Encode(), nil, s.token, &result); err != nil {
+	if err := musicRequest(ctx, http.MethodGet, favoritePath+"simple/exist?"+q.Encode(), nil, s, &result); err != nil {
 		return false, err
 	}
 	switch string(result.Exist) {
@@ -54,7 +54,7 @@ func (s *Session) SetFavorite(ctx context.Context, id string, liked bool) (err e
 	}
 	stage = "write"
 	payload := map[string]string{"contentType": "1", "contentID": id}
-	writeErr := musicPost(playlog.With(ctx, log.With("stage", stage)), favoritePath+action, payload, s.token, nil)
+	writeErr := musicPost(playlog.With(ctx, log.With("stage", stage)), favoritePath+action, payload, s, nil)
 	if errors.Is(writeErr, ErrInvalidSession) {
 		return writeErr
 	}

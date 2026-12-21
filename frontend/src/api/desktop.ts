@@ -13,6 +13,7 @@ export type Status = {
   configured: boolean
   loggedIn: boolean
   sessionVersion: number
+  reauthorize: boolean
   pending: boolean
   restore: '' | 'checking' | 'retry'
   message: string
@@ -77,8 +78,13 @@ export const desktop = {
     onDesktopEvent('desktop-lyrics-closed', listener),
   onLyricsHover: (listener: (inside: boolean) => void) =>
     onDesktopEvent('desktop-lyrics-hover', listener),
+  onSessionExpired: (listener: (version: number) => void) =>
+    onDesktopEvent('session-expired', listener),
+  onReauthorize: (listener: (version: number) => void) =>
+    onDesktopEvent('session-reauthorize', listener),
   status: () => request<Status>('status'),
-  login: () => request<Status>('login', 'POST'),
+  login: (reauthorize: boolean) =>
+    request<Status>(reauthorize ? 'login?reauthorize=1' : 'login', 'POST'),
   logout: () => request<Status>('logout', 'POST'),
   search: (q: string, start: number) =>
     request<SongPage>('search?' + new URLSearchParams({ q, start: String(start) })),
