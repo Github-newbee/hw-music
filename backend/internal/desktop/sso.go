@@ -12,7 +12,6 @@ type ssoBrowser struct {
 	authorize func(context.Context, *huawei.Attempt) authorizationResult
 	close     func()
 	trace     huawei.SSOTrace
-	recovery  *ssoRecovery
 }
 
 const recoveryCooldown = 5 * time.Minute
@@ -28,7 +27,7 @@ type ssoRecovery struct {
 	failures   int
 }
 
-func (s *musicService) requestRecoveryLocked(session *huawei.Session, source string) bool {
+func (s *sessionManager) requestRecoveryLocked(session *huawei.Session, source string) bool {
 	r := s.recovery
 	if r == nil || s.session != session || s.attempt != nil {
 		return false
@@ -46,7 +45,7 @@ func (s *musicService) requestRecoveryLocked(session *huawei.Session, source str
 	return true
 }
 
-func (s *musicService) recoverRead(ctx context.Context, session *huawei.Session, r *ssoRecovery, source string) *huawei.Session {
+func (s *sessionManager) recoverRead(ctx context.Context, session *huawei.Session, r *ssoRecovery, source string) *huawei.Session {
 	if r == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -76,7 +75,7 @@ func (s *musicService) recoverRead(ctx context.Context, session *huawei.Session,
 
 // Count a cross-API refusal once per round even when several reads
 // shared the same verified grant.
-func (s *musicService) replayDenied(previous *ssoRecovery) {
+func (s *sessionManager) replayDenied(previous *ssoRecovery) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.recovery
@@ -93,8 +92,7 @@ func (s *musicService) replayDenied(previous *ssoRecovery) {
 
 // The browser only supplies a fresh authorization code. A successful redirect
 // is not a successful recovery until loginex and the account check both pass.
-func (s *musicService) attemptSSO(current *huawei.Session, browser *ssoBrowser) *huawei.Session {
-	r := browser.recovery
+func (s *sessionManager) attemptSSO(current *huawei.Session, browser *ssoBrowser, r *ssoRecovery) (*huawei.Session, *ssoRecovery) {
 	log := playlog.From(r.ctx).With("phase", "recover")
 	ctx := playlog.With(r.ctx, log)
 	a := huawei.NewAttempt(s.loginConfig.id, s.loginConfig.redirect)
@@ -116,7 +114,6 @@ func (s *musicService) attemptSSO(current *huawei.Session, browser *ssoBrowser) 
 		}
 	}
 	s.mu.Lock()
-	browser.recovery = nil
 	if s.recovery != r || ctx.Err() != nil || s.session != current || s.attempt != nil {
 		if s.recovery == r {
 			s.recovery = nil
@@ -124,7 +121,7 @@ func (s *musicService) attemptSSO(current *huawei.Session, browser *ssoBrowser) 
 		close(r.done)
 		s.mu.Unlock()
 		log.Info("sso.result", "outcome", "superseded")
-		return current
+		return current, nil
 	}
 	version := s.sessionVersion
 	failures := 0
@@ -142,16 +139,17 @@ func (s *musicService) attemptSSO(current *huawei.Session, browser *ssoBrowser) 
 	// Only transient failures are eligible for a second attempt, and only
 	// on another confirmed denial after the cooldown, never on a timer.
 	transient := result.outcome == "exchange_failed" || result.outcome == "load_error" || result.outcome == "timeout"
+	var round *ssoRecovery
 	if next != nil || (transient && failures < 2) {
-		browser.recovery = &ssoRecovery{
+		round = &ssoRecovery{
 			ctx: r.ctx, wake: make(chan struct{}),
 			notBefore: time.Now().Add(recoveryCooldown), failures: failures,
 		}
 	}
-	s.recovery = browser.recovery
+	s.recovery = round
 	close(r.done)
 	s.mu.Unlock()
-	log.Info("sso.result", "outcome", result.outcome, "recoveryEnabled", browser.recovery != nil)
+	log.Info("sso.result", "outcome", result.outcome, "recoveryEnabled", round != nil)
 	if next != nil {
 		s.saveRefreshedSession(next, current)
 		current = next
@@ -159,5 +157,5 @@ func (s *musicService) attemptSSO(current *huawei.Session, browser *ssoBrowser) 
 	if s.onReauthorize != nil {
 		s.onReauthorize(version)
 	}
-	return current
+	return current, round
 }

@@ -211,7 +211,13 @@ func first(values ...string) string {
 	return ""
 }
 
-func songPage(ctx context.Context, rows []json.RawMessage, offset int, more bool) map[string]any {
+type SongPage struct {
+	Songs []song `json:"songs"`
+	Next  int    `json:"next"`
+	More  bool   `json:"more"`
+}
+
+func songPage(ctx context.Context, rows []json.RawMessage, offset int, more bool) *SongPage {
 	songs := make([]song, 0, len(rows))
 	for _, row := range rows {
 		var s providerSong
@@ -241,7 +247,7 @@ func songPage(ctx context.Context, rows []json.RawMessage, offset int, more bool
 		}
 		songs = append(songs, song{id, name, first(strings.Join(artists, " / "), s.ArtistName, s.SingerName), first(s.AlbumName, s.AlbumNamePair.Name, s.AlbumNamePair.AlbumName), cover, duration})
 	}
-	return map[string]any{"songs": songs, "next": offset + len(rows), "more": more && len(rows) > 0}
+	return &SongPage{Songs: songs, Next: offset + len(rows), More: more && len(rows) > 0}
 }
 
 const favoritesListPath = "/music-userbehavior-service/v3/service/favorite/simple/all"
@@ -281,7 +287,7 @@ func (s *Session) Check(ctx context.Context) error {
 	return err
 }
 
-func (s *Session) Favorites(ctx context.Context, start int) (any, error) {
+func (s *Session) Favorites(ctx context.Context, start int) (*SongPage, error) {
 	if start < 0 || start > 1000000 {
 		return nil, errors.New("收藏分页位置无效。")
 	}
@@ -296,7 +302,7 @@ func (s *Session) Favorites(ctx context.Context, start int) (any, error) {
 	return songPage(ctx, data.FavoriteInfos, start, len(data.FavoriteInfos) == limit), nil
 }
 
-func Search(ctx context.Context, q string, offset int) (any, error) {
+func Search(ctx context.Context, q string, offset int) (*SongPage, error) {
 	q = strings.TrimSpace(q)
 	if q == "" || len([]rune(q)) > 80 || offset < 0 || offset > 10000 {
 		return nil, errors.New("请输入 1 至 80 个字符的搜索词。")

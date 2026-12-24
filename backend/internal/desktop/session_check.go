@@ -9,7 +9,7 @@ import (
 	"hw-music/internal/playlog"
 )
 
-func (s *musicService) sessionContext(request string) context.Context {
+func (s *sessionManager) sessionContext(request string) context.Context {
 	ctx := context.Background()
 	if s.sessionLog != nil {
 		ctx = playlog.With(ctx, s.sessionLog.With("request", request))
@@ -17,30 +17,8 @@ func (s *musicService) sessionContext(request string) context.Context {
 	return ctx
 }
 
-func (s *musicService) activateSessionLocked(session *huawei.Session, browser *ssoBrowser) {
-	sameAccount := s.session != nil && s.session.SameAccount(session)
-	if s.session != nil {
-		s.clearSessionLocked()
-	}
-	s.restoreState = ""
-	s.reauthorize = false
-	s.session = session
-	if !sameAccount {
-		s.sessionVersion++
-	}
-	if s.onSessionExpired != nil {
-		ctx, cancel := context.WithCancel(s.sessionContext("periodic"))
-		s.cancelCheck = cancel
-		if browser != nil {
-			browser.recovery = &ssoRecovery{ctx: ctx, wake: make(chan struct{})}
-			s.recovery = browser.recovery
-		}
-		go s.monitorSession(ctx, session, s.sessionVersion, browser)
-	}
-}
-
 // Only a verified check clears the hint; a cache hit says nothing about the session.
-func (s *musicService) updateReauthorization(session *huawei.Session, err error) {
+func (s *sessionManager) updateReauthorization(session *huawei.Session, err error) {
 	denied := errors.Is(err, huawei.ErrReauthorize)
 	if session == nil || (err != nil && !denied) {
 		return
@@ -65,7 +43,7 @@ func (s *musicService) updateReauthorization(session *huawei.Session, err error)
 	}
 }
 
-func (s *musicService) monitorSession(ctx context.Context, session *huawei.Session, version uint64, browser *ssoBrowser) {
+func (s *sessionManager) monitorSession(ctx context.Context, session *huawei.Session, version uint64, browser *ssoBrowser, round *ssoRecovery) {
 	interval := 5 * time.Minute
 	useSSO := s.loginConfig.useSSO()
 	if useSSO {
@@ -82,8 +60,8 @@ func (s *musicService) monitorSession(ctx context.Context, session *huawei.Sessi
 	defer timer.Stop()
 	for ctx.Err() == nil {
 		var wake <-chan struct{}
-		if browser != nil {
-			wake = browser.recovery.wake
+		if round != nil {
+			wake = round.wake
 		}
 		select {
 		case <-ctx.Done():
@@ -92,13 +70,16 @@ func (s *musicService) monitorSession(ctx context.Context, session *huawei.Sessi
 			if ctx.Err() != nil {
 				return
 			}
-			if browser.recovery.from == nil {
-				browser.recovery = nil // Repeated replay refusal stopped recovery.
-			} else if next := s.attemptSSO(session, browser); next != session {
-				session = next
-				denials = 0
+			if round.from == nil {
+				round = nil // Repeated replay refusal stopped recovery.
+			} else {
+				previous := session
+				session, round = s.attemptSSO(session, browser, round)
+				if session != previous {
+					denials = 0
+				}
 			}
-			if browser.recovery == nil {
+			if round == nil {
 				browser.close()
 				browser = nil
 				if denials >= 2 {
@@ -118,7 +99,9 @@ func (s *musicService) monitorSession(ctx context.Context, session *huawei.Sessi
 		}
 		playlog.From(ctx).Info("session.check", "verified", err == nil, "failed", err != nil, "invalid", errors.Is(err, huawei.ErrInvalidSession))
 		if s.expireSession(session, err) {
-			s.onSessionExpired(version)
+			if s.onSessionExpired != nil {
+				s.onSessionExpired(version)
+			}
 			return
 		}
 		if errors.Is(err, huawei.ErrReauthorize) {
@@ -142,11 +125,4 @@ func (s *musicService) monitorSession(ctx context.Context, session *huawei.Sessi
 		}
 		timer.Reset(session.NextCheck(interval))
 	}
-}
-
-// Closing the player cancels outstanding work without removing the saved login.
-func (s *musicService) shutdown() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.clearSessionLocked()
 }

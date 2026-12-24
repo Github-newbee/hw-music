@@ -27,7 +27,7 @@ func TestCachedFavoriteInterruption(t *testing.T) {
 	}
 	r := httptest.NewRequest("GET", "/api/play?id=private-id&attempt=7&favorite=1&durationMs=0", nil)
 	w := httptest.NewRecorder()
-	if media, err := cache.play(w, r, &musicService{}, log); media != nil || err != nil || !strings.Contains(w.Body.String(), "audio") {
+	if media, err := cache.play(w, r, &sessionManager{}, log); media != nil || err != nil || !strings.Contains(w.Body.String(), "audio") {
 		t.Fatal("cache replay failed", err)
 	}
 	q, _ := url.ParseQuery("id=private-id&attempt=7&event=error&elapsedMs=95000&positionMs=91250&durationMs=240000&code=3&ready=2&network=1&played=1&cached=1&message=private")

@@ -21,9 +21,9 @@ func TestFavoritesSessionChange(t *testing.T) {
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
 	log := slog.New(slog.DiscardHandler)
-	var service musicService
+	var service sessionManager
 	request := func(query string) error {
-		_, err := service.favorites(httptest.NewRequest("POST", "/api/favorites?"+query, nil), log)
+		_, err := favorites(&service, httptest.NewRequest("POST", "/api/favorites?"+query, nil), log)
 		return err
 	}
 	const remove = "sessionVersion=1&id=42&liked=0"
@@ -83,10 +83,10 @@ func TestFavoritesSessionExpiry(t *testing.T) {
 			}
 			pending, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			service := &musicService{session: session, sessionVersion: 1, favoriteWrites: map[string]context.CancelFunc{"other": cancel}}
+			service := &sessionManager{session: session, sessionVersion: 1, favoriteWrites: map[string]context.CancelFunc{"other": cancel}}
 			request := func() error {
 				r := httptest.NewRequest(method, "/api/favorites?sessionVersion=1&start=0&id=42&liked=1", nil)
-				_, err := service.favorites(r, log)
+				_, err := favorites(service, r, log)
 				return err
 			}
 			code = http.StatusServiceUnavailable

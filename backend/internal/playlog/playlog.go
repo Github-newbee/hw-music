@@ -3,6 +3,7 @@ package playlog
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -41,7 +42,7 @@ func Song(id string) string {
 }
 
 // New returns a best-effort logger and a function that drains pending events on shutdown.
-func New() (*slog.Logger, func()) {
+func New(version string) (*slog.Logger, func()) {
 	root, err := os.UserCacheDir()
 	if err != nil {
 		return discard, func() {}
@@ -51,7 +52,8 @@ func New() (*slog.Logger, func()) {
 		return discard, func() {}
 	}
 	w := newBatchWriter(logFile(filepath.Join(dir, "playback.log")))
-	return slog.New(slog.NewJSONHandler(w, nil)), w.close
+	log := slog.New(slog.NewJSONHandler(w, nil))
+	return log.With("appVersion", version, "pid", os.Getpid(), "instanceId", rand.Text()), w.close
 }
 
 type batchWriter struct {

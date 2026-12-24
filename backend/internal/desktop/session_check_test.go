@@ -45,7 +45,7 @@ func TestPeriodicSessionCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		expired := make(chan uint64, 1)
-		s := &musicService{restoreState: "checking", onSessionExpired: func(v uint64) { expired <- v }}
+		s := &sessionManager{restoreState: "checking", onSessionExpired: func(v uint64) { expired <- v }}
 		defer s.shutdown()
 		s.finishRestore(0, nil, account, nil)
 		time.Sleep(5*time.Minute - time.Second)
@@ -56,13 +56,13 @@ func TestPeriodicSessionCheck(t *testing.T) {
 		time.Sleep(time.Second)
 		for i := int32(1); i <= 3; i++ {
 			synctest.Wait()
-			if requests.Load() != i || !s.status().(map[string]any)["loggedIn"].(bool) || len(expired) != 0 {
+			if requests.Load() != i || !s.status().LoggedIn || len(expired) != 0 {
 				t.Fatalf("check %d: temporary error or success changed login; requests=%d", i, requests.Load())
 			}
 			time.Sleep(5 * time.Minute)
 		}
 		synctest.Wait()
-		if s.status().(map[string]any)["loggedIn"].(bool) || len(expired) != 1 || <-expired != 1 {
+		if s.status().LoggedIn || len(expired) != 1 || <-expired != 1 {
 			t.Fatal("confirmed expiry did not notify the signed-in version")
 		}
 		time.Sleep(10 * time.Minute)
@@ -94,14 +94,14 @@ func TestPeriodicReauthorization(t *testing.T) {
 		}
 		account, other := restore("owner"), restore("other")
 		var notices []uint64
-		s := &musicService{onSessionExpired: func(uint64) { t.Error("unexpected logout") },
+		s := &sessionManager{onSessionExpired: func(uint64) { t.Error("unexpected logout") },
 			onReauthorize: func(v uint64) { notices = append(notices, v) }}
 		defer s.shutdown()
 		denied.Store(true)
 		s.activateSessionLocked(account, nil)
 		time.Sleep(10 * time.Minute)
 		synctest.Wait()
-		if !s.status().(map[string]any)["reauthorize"].(bool) || s.session != account || len(notices) != 1 || notices[0] != 1 {
+		if !s.status().Reauthorize || s.session != account || len(notices) != 1 || notices[0] != 1 {
 			t.Fatal("expected one suggestion, without logout")
 		}
 		a := huawei.NewAttempt("app", "hms://redirect_uri")
@@ -142,7 +142,7 @@ func TestRestoredLoginKeepsRescanUntilBrowserAvailable(t *testing.T) {
 		}
 		for _, secret := range []string{"", "configured"} {
 			checks.Store(0)
-			s := &musicService{
+			s := &sessionManager{
 				loginConfig:  loginConfig{id: "app", redirect: "hms://redirect_uri", clientSecret: secret},
 				restoreState: "checking", onSessionExpired: func(uint64) { t.Error("unexpected logout") },
 			}
@@ -177,7 +177,7 @@ func TestSessionMonitorReplacementAndShutdown(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
 		})
-		s := &musicService{onSessionExpired: func(uint64) { t.Error("obsolete response expired an account") }}
+		s := &sessionManager{onSessionExpired: func(uint64) { t.Error("obsolete response expired an account") }}
 		defer s.shutdown()
 		for i := 1; i <= 2; i++ {
 			session, err := huawei.RestoreSession(context.Background(), []byte(`{"token":"saved","userId":"owner"}`))

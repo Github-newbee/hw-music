@@ -173,13 +173,12 @@ func TestSearchPageWithIncompleteSong(t *testing.T) {
 		}
 		return respond(`{"result":{"resultCode":"000000"},"songSimpleInfos":[{"contentID":"42","contentName":"月光","artistName":"乐队","duration":"180"},{"contentName":"缺少标识"}],"hasNextPage":"1"}`), nil
 	})}
-	result, err := Search(context.Background(), " 月光 ", 20)
+	page, err := Search(context.Background(), " 月光 ", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := result.(map[string]any)
-	songs := page["songs"].([]song)
-	if len(songs) != 1 || songs[0].ID != "42" || songs[0].Artist != "乐队" || songs[0].Duration != 180 || page["next"] != 22 || page["more"] != true {
+	songs := page.Songs
+	if len(songs) != 1 || songs[0].ID != "42" || songs[0].Artist != "乐队" || songs[0].Duration != 180 || page.Next != 22 || !page.More {
 		t.Fatal("discarding incomplete rows must not shift the next provider offset", page)
 	}
 }

@@ -33,14 +33,29 @@ type Playback = { url: string; preview: boolean; lyrics: Lyrics; file?: Blob }
 type SongPage = { songs: Hit[]; more: boolean; next: number }
 
 // WebView2 serves the MyGo protocol on this host even when Vite serves the page.
-const apiBase = import.meta.env.DEV && 'mygo' in window ? 'http://mygo.localhost/api/' : '/api/'
+const origin = import.meta.env.DEV && 'mygo' in window ? 'http://mygo.localhost' : ''
+const apiBase = origin + '/api/'
+const mediaBase = origin + '/media/'
 
-async function response(route: string, method = 'GET') {
-  const res = await fetch(apiBase + route, {
-    method,
-    headers: { 'X-HW-Music': 'desktop' },
-    cache: 'no-store',
-  })
+async function response(route: string, method = 'GET', signal?: AbortSignal) {
+  // WebView2 may not release a pending custom-protocol request until the
+  // first response bytes arrive. Cancel the matching Go request as well.
+  signal?.throwIfAborted()
+  const headers: Record<string, string> = { 'X-HW-Music': 'desktop' }
+  const id = signal && crypto.randomUUID()
+  if (id) headers['X-HW-Request'] = id
+  const cancel = () => {
+    void response('cancel?id=' + id, 'POST').catch(() => {
+      // The window may already be closed.
+    })
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  let res: Response
+  try {
+    res = await fetch(apiBase + route, { method, signal, headers, cache: 'no-store' })
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
   if (!res.ok && res.headers.get('content-type')?.includes('application/json')) {
     const { error, status } = await res.json()
     if (res.status === 401 && status) throw new SessionExpiredError(error, status)
@@ -48,11 +63,16 @@ async function response(route: string, method = 'GET') {
   }
   return res
 }
-async function request<T>(route: string, method = 'GET'): Promise<T> {
-  const res = await response(route, method)
+async function request<T>(route: string, method = 'GET', signal?: AbortSignal): Promise<T> {
+  const res = await response(route, method, signal)
   if (!res.headers.get('content-type')?.includes('application/json'))
     throw new Error('在线功能请在 HW Music 桌面客户端中使用。')
   return res.json()
+}
+
+function playback(media: Playback): Playback {
+  if (media.url.startsWith('/media/')) media.url = origin + media.url
+  return media
 }
 
 function onDesktopEvent<T>(event: string, listener: (value: T) => void) {
@@ -86,8 +106,8 @@ export const desktop = {
   login: (reauthorize: boolean) =>
     request<Status>(reauthorize ? 'login?reauthorize=1' : 'login', 'POST'),
   logout: () => request<Status>('logout', 'POST'),
-  search: (q: string, start: number) =>
-    request<SongPage>('search?' + new URLSearchParams({ q, start: String(start) })),
+  search: (q: string, start: number, signal?: AbortSignal) =>
+    request<SongPage>('search?' + new URLSearchParams({ q, start: String(start) }), 'GET', signal),
   favorites: (start: number, sessionVersion: number) =>
     request<SongPage>(`favorites?start=${start}&sessionVersion=${sessionVersion}`),
   setFavorite(id: string, liked: boolean, sessionVersion: number) {
@@ -116,7 +136,20 @@ export const desktop = {
       // Diagnostics must not interrupt playback.
     })
   },
-  async play(song: Hit, attempt: number, favorite: boolean, refresh: boolean): Promise<Playback> {
+  releaseMedia(url: string) {
+    if (!url.startsWith(mediaBase)) return
+    const params = new URLSearchParams({ ticket: url.slice(mediaBase.length) })
+    void response('media-release?' + params, 'POST').catch(() => {
+      // Window teardown also cancels outstanding streams.
+    })
+  },
+  async play(
+    song: Hit,
+    attempt: number,
+    favorite: boolean,
+    refresh: boolean,
+    signal?: AbortSignal,
+  ): Promise<Playback> {
     const params = new URLSearchParams({
       id: song.id,
       attempt: String(attempt),
@@ -125,9 +158,9 @@ export const desktop = {
     if (favorite) params.set('favorite', '1')
     const route = 'play?' + params
     if (!refresh) {
-      const res = await response(route)
+      const res = await response(route, 'GET', signal)
       const type = res.headers.get('content-type') ?? ''
-      if (type.includes('application/json')) return res.json()
+      if (type.includes('application/json')) return playback(await res.json())
       if (!type.includes('multipart/form-data'))
         throw new Error('在线功能请在 HW Music 桌面客户端中使用。')
       try {
@@ -142,6 +175,7 @@ export const desktop = {
         // 损坏或不完整的缓存按未命中处理。
       }
     }
-    return request<Playback>(route + '&refresh=1')
+    signal?.throwIfAborted()
+    return playback(await request<Playback>(route + '&refresh=1', 'GET', signal))
   },
 }

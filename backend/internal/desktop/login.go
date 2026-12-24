@@ -4,39 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"strings"
-	"sync"
-	"time"
 
 	"hw-music/internal/huawei"
 
-	"github.com/egoist/mygo"
 	"github.com/joho/godotenv"
 )
 
-const loginTimeout = 10 * time.Minute
-
-type musicService struct {
-	mu               sync.Mutex
-	session          *huawei.Session
-	sessionVersion   uint64
-	favoriteWrites   map[string]context.CancelFunc
-	message          string
-	attempt          *huawei.Attempt
-	cancelLogin      context.CancelFunc
-	recovery         *ssoRecovery
-	loginConfig      loginConfig
-	vault            credentialStore
-	restoreState     string
-	restoreID        uint64
-	sessionLog       *slog.Logger
-	cancelCheck      context.CancelFunc
-	onSessionExpired func(uint64)
-	reauthorize      bool
-	onReauthorize    func(uint64)
+type authorizationResult struct {
+	code, outcome, message string
 }
+
+// A successful scan may retain its isolated browser for later silent grants.
+type authorizer func(ctx context.Context, attempt *huawei.Attempt, keepSSO bool) (authorizationResult, *ssoBrowser)
 
 type loginConfig struct {
 	id, redirect, clientSecret string
@@ -82,21 +63,13 @@ func readLoginConfig(path string) loginConfig {
 	return loginConfig{id: strings.TrimSpace(id), redirect: strings.TrimSpace(redirect), clientSecret: secret}
 }
 
-func (s *musicService) status() any {
-	cfg := s.loginConfig
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return map[string]any{
-		"configured": huawei.Configured(cfg.id, cfg.redirect), "loggedIn": s.session != nil,
-		"sessionVersion": s.sessionVersion, "pending": s.attempt != nil || s.restoreState == "checking",
-		"restore": s.restoreState, "message": s.message, "reauthorize": s.reauthorize,
-	}
-}
-
-func (s *musicService) finish(a *huawei.Attempt, session *huawei.Session, msg string, browser *ssoBrowser) bool {
+func (s *sessionManager) finish(a *huawei.Attempt, session *huawei.Session, msg string, browser *ssoBrowser) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.attempt != a {
+		if session != nil {
+			session.StopRefresh()
+		}
 		return false
 	}
 	s.attempt = nil
@@ -104,7 +77,7 @@ func (s *musicService) finish(a *huawei.Attempt, session *huawei.Session, msg st
 	s.message = msg
 	if session != nil {
 		mismatch := s.session != nil && !s.session.SameAccount(session)
-		if s.restoreState == "retry" {
+		if s.restoreState == restoreRetry {
 			saved, err := s.vault.load()
 			if err != nil || saved == nil {
 				session.StopRefresh()
@@ -126,18 +99,18 @@ func (s *musicService) finish(a *huawei.Attempt, session *huawei.Session, msg st
 	return session != nil
 }
 
-func (s *musicService) login(parent *mygo.Window, reauthorize bool) error {
+func (s *sessionManager) login(reauthorize bool) error {
 	s.mu.Lock()
 	if s.attempt != nil {
 		s.mu.Unlock()
 		return errors.New("华为授权窗口已打开。")
 	}
-	if s.restoreState == "retry" && !reauthorize {
+	if s.restoreState == restoreRetry && !reauthorize {
 		s.beginRestoreLocked()
 		s.mu.Unlock()
 		return nil
 	}
-	if s.restoreState == "checking" || (reauthorize && !s.reauthorize) || (!reauthorize && s.session != nil) {
+	if s.restoreState == restoreChecking || (reauthorize && !s.reauthorize) || (!reauthorize && s.session != nil) {
 		s.mu.Unlock()
 		return errors.New("登录状态已改变，请稍后重试。")
 	}
@@ -158,17 +131,12 @@ func (s *musicService) login(parent *mygo.Window, reauthorize bool) error {
 	s.mu.Unlock()
 	go func() {
 		defer cancel()
-		profile := mygo.NewEphemeralSession()
-		var browser *ssoBrowser
-		if cfg.useSSO() {
-			browser = newSSOBrowser(ctx, parent, profile)
+		result, browser := s.authorize(ctx, a, cfg.useSSO())
+		var session *huawei.Session
+		if result.code != "" && ctx.Err() == nil {
 			if browser != nil {
 				a.Trace = &browser.trace
 			}
-		}
-		result := authorize(ctx, parent, profile, a, false)
-		var session *huawei.Session
-		if result.code != "" {
 			var err error
 			session, err = a.Exchange(ctx, result.code, cfg.clientSecret, s.saveRefreshedSession)
 			if err != nil {

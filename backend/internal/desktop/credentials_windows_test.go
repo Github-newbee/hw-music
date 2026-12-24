@@ -26,11 +26,11 @@ func (code validationResponse) RoundTrip(r *http.Request) (*http.Response, error
 	return &http.Response{StatusCode: int(code), Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"000000"}}`)), Header: make(http.Header)}, nil
 }
 
-func waitRestore(t *testing.T, s *musicService) {
+func waitRestore(t *testing.T, s *sessionManager) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if !s.status().(map[string]any)["pending"].(bool) {
+		if !s.status().Pending {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -53,7 +53,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 		if !strings.HasPrefix(target, prefix) {
 			t.Fatal("unexpected test target")
 		}
-		s := &musicService{vault: credentialStore(target)}
+		s := &sessionManager{vault: credentialStore(target)}
 		s.startRestore()
 		waitRestore(t, s)
 		if s.session == nil {
@@ -77,7 +77,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := huawei.NewAttempt("test", "hms://redirect_uri")
-	s := &musicService{vault: vault, attempt: a}
+	s := &sessionManager{vault: vault, attempt: a}
 	s.finish(a, session, "", nil)
 	http.DefaultTransport = favoriteTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"000000"}}`))}, nil
@@ -114,7 +114,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	if err := vault.save(session); err != nil {
 		t.Fatal(err)
 	}
-	s = &musicService{vault: vault}
+	s = &sessionManager{vault: vault}
 	s.startRestore()
 	waitRestore(t, s)
 	if blob, err := vault.load(); err != nil || string(blob) != `{"token":"fixture","userId":"owner"}` || s.restoreState != "retry" || s.session != nil {
@@ -138,11 +138,11 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		code  validationResponse
-		state string
+		state restoreState
 		valid bool
 	}{{503, "retry", false}, {200, "", true}, {401, "", false}} {
 		http.DefaultTransport = tc.code
-		s = &musicService{vault: vault}
+		s = &sessionManager{vault: vault}
 		s.startRestore()
 		waitRestore(t, s)
 		if s.restoreState != tc.state || (s.session != nil) != tc.valid {
@@ -160,7 +160,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	if err := vault.save(other); err != nil {
 		t.Fatal(err)
 	}
-	s = &musicService{vault: vault, session: session}
+	s = &sessionManager{vault: vault, session: session}
 	if !s.expireSession(session, huawei.ErrInvalidSession) {
 		t.Fatal("current session did not expire")
 	}
@@ -171,14 +171,14 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	if blob, err := vault.load(); err != nil || string(blob) != string(expected) {
 		t.Fatal("expiration affected another instance's credentials")
 	}
-	s = &musicService{vault: vault, session: other}
+	s = &sessionManager{vault: vault, session: other}
 	if !s.expireSession(other, huawei.ErrInvalidSession) {
 		t.Fatal("second session did not expire")
 	}
 	if blob, err := vault.load(); err != nil || blob != nil {
 		t.Fatal("expired runtime credential still present")
 	}
-	s = &musicService{vault: vault, attempt: a}
+	s = &sessionManager{vault: vault, attempt: a}
 	s.finish(a, session, "", nil)
 	child := exec.Command(os.Args[0], "-test.run=^TestWindowsCredentialLifecycle$")
 	child.Env = append(os.Environ(), "HW_MUSIC_TEST_CHILD_TARGET="+string(vault))
@@ -188,7 +188,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 	if blob, err := vault.load(); err != nil || blob != nil {
 		t.Fatal("credential still present after logout")
 	}
-	s = &musicService{vault: vault, restoreState: "checking", restoreID: 1, attempt: a}
+	s = &sessionManager{vault: vault, restoreState: "checking", restoreID: 1, attempt: a}
 	if err := s.logout(); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestWindowsCredentialLifecycle(t *testing.T) {
 			checks++
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":{"resultCode":"000000"}}`))}, nil
 		})
-		service := &musicService{vault: vault, attempt: a, onSessionExpired: func(uint64) { t.Error("unexpected expiry") }}
+		service := &sessionManager{vault: vault, attempt: a, onSessionExpired: func(uint64) { t.Error("unexpected expiry") }}
 		defer service.shutdown()
 		service.finish(a, session, "", nil)
 		time.Sleep(5 * time.Minute)

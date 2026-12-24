@@ -27,7 +27,7 @@
 
 - **收藏**：登录后，在线歌曲的收藏与取消收藏会同步到华为帐号。手机上改动后，重新打开「我喜欢的音乐」或点击「刷新云端收藏」。游客收藏不会自动上传，退出后仍可查看。本地歌曲始终只在本机收藏。
 - **歌词**：点击带时间的歌词可跳转播放。点击播放栏的「词」打开双行桌面歌词，可调整字号、颜色或锁定窗口。锁定后鼠标点击可穿透，移入面板即可解锁。
-- **缓存**：再次播放时优先使用本机缓存。游客与各帐号分开缓存，最多保留 7 天，共用 512 MiB。试听缓存仍是试听。
+- **缓存**：在线播放时直接缓存收到的音频，不为缓存额外下载整首歌。只有完整的音频才会保留，提前切歌或跳过部分内容时可能不会缓存。再次播放时优先使用本机缓存。游客与各帐号分开缓存，最多保留 7 天，共用 512 MiB。试听缓存仍是试听。
 
 ## 扫码登录
 
@@ -80,7 +80,7 @@ HW_MUSIC_REDIRECT_URI=hms://redirect_uri
 - `oauth.login` 中的 `refreshConfigured`、`refreshIssued` 分别表示已配置应用密钥、收到刷新令牌。`accessExpiresInSeconds` 为本次访问令牌有效秒数，`known: false` 表示未知。刷新返回 `invalid_response` 时，`response` 区分空响应、截断、格式或类型错误及响应过大，不记录原文。
 - 启动时无法验证保存的登录，可点击「重试验证」，也可用原帐号「重新扫码」，无需先退出。若要更换帐号，先点击「退出账号」。退出时会从播放队列移除在线歌曲，正在播放的本地歌曲不受影响。
 - 收藏变更经云端确认后才更新爱心。同步失败时保留原状态，刷新云端收藏后再试。
-- 按 `Win + R`，打开 `%LOCALAPPDATA%\HW Music\logs`，按出错时间查看 `playback.log`。`song` 标识同一首歌，`attempt` 区分播放尝试。日志仅保存在本机，不含歌名、帐号、令牌或播放链接。
+- 按 `Win + R`，打开 `%LOCALAPPDATA%\HW Music\logs`，按出错时间查看 `playback.log`。`appVersion`、`pid`、`instanceId` 分别标识版本、进程和本次启动；同一实例内 `song` 标识同一首歌，`attempt` 区分播放尝试。日志仅保存在本机，不含歌名、帐号、令牌或播放链接。
 - `session.check` 中 `request` 为 `periodic` 表示后台检查。`session.expiry` 的 `remainingSeconds` 是扫码或续期时根据音乐服务返回值估算的剩余秒数；`known: false` 表示无法确定。
 - 续期失败时，查看同一时段的 `session.refresh`。`refreshStage` 为 `oauth` 表示华为帐号令牌兑换失败，`oauth.refresh` 中的 `http`、`code` 和 `subCode` 分别为 HTTP 状态、错误类别或主错误码、子错误码。可查阅[华为错误码说明](https://developer.huawei.com/consumer/cn/doc/development/HMSCore-Guides/open-platform-error-0000001053869182)。`music_login` 表示音乐会话建立失败，`verify` 表示新会话验证失败。`accessExpiresInSeconds` 是华为帐号访问令牌的有效秒数，不代表音乐会话时长。
 

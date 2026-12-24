@@ -25,13 +25,12 @@ func TestFavoritesPage(t *testing.T) {
 		}
 		return respond(`{"result":{"resultCode":"000000"},"favoriteInfos":[{"songCode":"42","songName":"月光","artistNamePairs":[{"name":"乐队"}],"albumNamePair":{"name":"现场"},"contentExInfo":"{\"fileInfos\":[{\"duration\":\"302\"}]}"},null]}`), nil
 	})}
-	got, err := s.Favorites(context.Background(), 50)
+	page, err := s.Favorites(context.Background(), 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := got.(map[string]any)
-	rows := page["songs"].([]song)
-	if len(rows) != 1 || rows[0].ID != "42" || rows[0].Artist != "乐队" || rows[0].Album != "现场" || rows[0].Duration != 302 || page["next"] != 52 || page["more"] != false {
+	rows := page.Songs
+	if len(rows) != 1 || rows[0].ID != "42" || rows[0].Artist != "乐队" || rows[0].Album != "现场" || rows[0].Duration != 302 || page.Next != 52 || page.More {
 		t.Fatal(page)
 	}
 	if _, err := (*Session)(nil).Favorites(context.Background(), 0); err == nil {
@@ -54,7 +53,7 @@ func TestSongPageDuration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := json.RawMessage(`{"contentID":"42","contentName":"月光",` + tc.fields + `}`)
-			songs := songPage(context.Background(), []json.RawMessage{row}, 0, false)["songs"].([]song)
+			songs := songPage(context.Background(), []json.RawMessage{row}, 0, false).Songs
 			if len(songs) != 1 || songs[0].Duration != tc.want {
 				t.Fatalf("songs = %+v, want one song with duration %v", songs, tc.want)
 			}

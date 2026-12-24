@@ -13,6 +13,18 @@ import (
 	"hw-music/internal/huawei"
 )
 
+func (c *audioCache) store(key string, media huawei.Playback, download func(io.Writer) error) error {
+	entry, err := c.begin(key, media)
+	if err != nil {
+		return err
+	}
+	defer entry.discard()
+	if err := download(entry.audio); err != nil {
+		return err
+	}
+	return c.publish(key, entry)
+}
+
 func TestAudioCacheReplay(t *testing.T) {
 	c := &audioCache{dir: t.TempDir()}
 	key := (*huawei.Session)(nil).AudioCacheKey("a")

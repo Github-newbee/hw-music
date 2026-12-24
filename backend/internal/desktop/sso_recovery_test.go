@@ -19,7 +19,7 @@ import (
 )
 
 func TestSSORecovery(t *testing.T) {
-	for _, mode := range []string{"play", "single_refusal", "still_denied", "wrong_account", "invalid_grant", "concurrent", "after_deadline", "shutdown", "periodic", "favorite_read", "favorite_write", "multiple", "reused_music"} {
+	for _, mode := range []string{"play", "single_refusal", "still_denied", "wrong_account", "invalid_grant", "concurrent", "after_deadline", "shutdown", "periodic", "favorite_read", "favorite_canceled", "favorite_write", "multiple", "reused_music"} {
 		t.Run(mode, func(t *testing.T) {
 			old := http.DefaultTransport
 			t.Cleanup(func() { http.DefaultTransport = old })
@@ -57,7 +57,7 @@ func TestSSORecovery(t *testing.T) {
 						if json.NewDecoder(req.Body).Decode(&query) != nil {
 							t.Error("missing favorites query")
 						}
-						if mode == "favorite_read" && query.Limit == 50 {
+						if (mode == "favorite_read" || mode == "favorite_canceled") && query.Limit == 50 {
 							if query.Start != 50 {
 								t.Error("replayed the wrong favorites page")
 							}
@@ -95,12 +95,12 @@ func TestSSORecovery(t *testing.T) {
 					}
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 				})
-				s := &musicService{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, sessionLog: log, onSessionExpired: func(uint64) { t.Error("unexpected logout") }}
+				s := &sessionManager{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, sessionLog: log, onSessionExpired: func(uint64) { t.Error("unexpected logout") }}
 				defer s.shutdown()
 				release := make(chan struct{})
 				closed := 0
 				browser := &ssoBrowser{close: func() { closed++ }, authorize: func(ctx context.Context, _ *huawei.Attempt) authorizationResult {
-					if grants == 1 && (mode == "concurrent" || mode == "shutdown" || mode == "after_deadline") {
+					if grants == 1 && (mode == "concurrent" || mode == "shutdown" || mode == "after_deadline" || mode == "favorite_canceled") {
 						select {
 						case <-ctx.Done():
 						case <-release:
@@ -147,12 +147,32 @@ func TestSSORecovery(t *testing.T) {
 					rejectChecks.Store(true)
 					time.Sleep(15*time.Minute + time.Second)
 				case "favorite_read":
-					page, err := s.favorites(httptest.NewRequest("GET", "/api/favorites?sessionVersion=1&start=50", nil), log)
+					page, err := favorites(s, httptest.NewRequest("GET", "/api/favorites?sessionVersion=1&start=50", nil), log)
 					if err != nil || page == nil || reads.Load() != 2 || writes.Load() != 0 {
 						t.Fatal("failed to recover the rejected favorites page", err)
 					}
+				case "favorite_canceled":
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					pageDone, playDone := make(chan error, 1), make(chan error, 1)
+					go func() {
+						req := httptest.NewRequestWithContext(ctx, "GET", "/api/favorites?sessionVersion=1&start=50", nil)
+						_, err := favorites(s, req, log)
+						pageDone <- err
+					}()
+					synctest.Wait()
+					go func() { playDone <- play() }()
+					synctest.Wait()
+					cancel()
+					if !errors.Is(<-pageDone, context.Canceled) || s.status().Reauthorize {
+						t.Fatal("canceling a page caused a reauthorization prompt")
+					}
+					close(release)
+					if err := <-playDone; err != nil || reads.Load() != 1 || plays.Load() != 2 {
+						t.Fatal("canceling a page interrupted shared playback recovery or replayed the page", err)
+					}
 				case "favorite_write":
-					_, err = s.favorites(httptest.NewRequest("POST", "/api/favorites?sessionVersion=1&id=42&liked=1", nil), log)
+					_, err = favorites(s, httptest.NewRequest("POST", "/api/favorites?sessionVersion=1&id=42&liked=1", nil), log)
 					if err == nil || writes.Load() != 1 {
 						t.Fatal("ambiguous mutation was lost or repeated")
 					}

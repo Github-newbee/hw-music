@@ -11,8 +11,17 @@ import (
 	"github.com/egoist/mygo"
 )
 
-type authorizationResult struct {
-	code, outcome, message string
+const loginTimeout = 10 * time.Minute
+
+func windowAuthorizer(parent *mygo.Window) authorizer {
+	return func(ctx context.Context, a *huawei.Attempt, keepSSO bool) (authorizationResult, *ssoBrowser) {
+		profile := mygo.NewEphemeralSession()
+		var browser *ssoBrowser
+		if keepSSO {
+			browser = newSSOBrowser(ctx, parent, profile)
+		}
+		return authorize(ctx, parent, profile, a, false), browser
+	}
 }
 
 // MyGo discards an ephemeral store when its last page closes. Keep a blank,

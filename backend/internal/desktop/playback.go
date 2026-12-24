@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -16,43 +15,27 @@ func playbackLogger(log *slog.Logger, q url.Values) *slog.Logger {
 	return log.With("song", playlog.Song(q.Get("id")), "attempt", attempt)
 }
 
-func (c *audioCache) play(w http.ResponseWriter, r *http.Request, service *musicService, log *slog.Logger) (*huawei.Playback, error) {
-	service.mu.Lock()
-	session, recovery := service.session, service.recovery
-	service.mu.Unlock()
+func (c *audioCache) play(w http.ResponseWriter, r *http.Request, service *sessionManager, log *slog.Logger) (*huawei.Playback, error) {
+	view := service.snapshot()
 	q := r.URL.Query()
 	id := q.Get("id")
-	key := session.AudioCacheKey(id)
+	key := view.session.AudioCacheKey(id)
 	log = playbackLogger(log, q)
 	duration, _ := strconv.ParseUint(q.Get("durationMs"), 10, 53)
-	log.Info("select", "favorite", q.Has("favorite"), "listMs", duration, "signedIn", session != nil, "refresh", q.Has("refresh"))
+	log.Info("select", "favorite", q.Has("favorite"), "listMs", duration, "signedIn", view.session != nil, "refresh", q.Has("refresh"))
 	if !q.Has("refresh") && c.serve(w, key) {
 		log.Info("cache.hit")
 		return nil, nil
 	}
 	log.Info("resolve", "quality", 1)
 	ctx := playlog.With(r.Context(), log)
-	media, err := session.Play(ctx, id)
-	if errors.Is(err, huawei.ErrReauthorize) {
-		if next := service.recoverRead(ctx, session, recovery, "play"); next != nil {
-			session = next
-			media, err = session.Play(ctx, id)
-			denied := errors.Is(err, huawei.ErrReauthorize)
-			if denied {
-				service.replayDenied(recovery)
-			}
-			log.Info("sso.replay", "resolved", err == nil, "denied", denied)
-		} else if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-	}
+	media, err := view.play(ctx, id)
 	if err != nil {
-		if !service.expireSession(session, err) {
-			service.updateReauthorization(session, err)
-		}
 		return nil, err
 	}
-	c.fill(key, *media, log)
+	if c.dir != "" {
+		media.URL = c.register(id, key, *media, log)
+	}
 	return media, nil
 }
 

@@ -55,7 +55,7 @@ func TestSSOBrowserLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s := &musicService{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, sessionLog: slog.New(slog.NewJSONHandler(&logs, nil)), onSessionExpired: func(uint64) { t.Error("SSO signed out the user") }}
+				s := &sessionManager{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, sessionLog: slog.New(slog.NewJSONHandler(&logs, nil)), onSessionExpired: func(uint64) { t.Error("SSO signed out the user") }}
 				defer s.shutdown()
 				browser := &ssoBrowser{close: func() { closed++ }, authorize: func(ctx context.Context, a *huawei.Attempt) authorizationResult {
 					calls++
@@ -160,7 +160,7 @@ func TestSSOPauseRepeatedDenials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := &musicService{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, onSessionExpired: func(uint64) { t.Error("ambiguous refusal signed out the user") }}
+		s := &sessionManager{loginConfig: loginConfig{id: "app", redirect: "hms://redirect_uri"}, onSessionExpired: func(uint64) { t.Error("ambiguous refusal signed out the user") }}
 		defer s.shutdown()
 		s.activateSessionLocked(account, nil)
 		time.Sleep(14 * time.Minute)

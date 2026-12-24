@@ -1,10 +1,8 @@
 package desktop
 
 import (
-	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -15,20 +13,19 @@ import (
 	"time"
 
 	"hw-music/internal/huawei"
-	"hw-music/internal/playlog"
 )
 
 const audioCacheAge = 7 * 24 * time.Hour
 const audioCacheBudget = 512 << 20
 
 type audioCache struct {
-	dir    string
-	mu     sync.Mutex
-	active map[string]bool
+	dir     string
+	mu      sync.Mutex
+	streams map[string]*audioStream
 }
 
 func newAudioCache() *audioCache {
-	c := &audioCache{active: make(map[string]bool)}
+	c := &audioCache{}
 	if root, err := os.UserCacheDir(); err == nil {
 		c.dir = filepath.Join(root, "HW Music", "audio-v1")
 	}
@@ -54,64 +51,62 @@ func (c *audioCache) serve(w http.ResponseWriter, key string) bool {
 	return true
 }
 
-func (c *audioCache) fill(key string, media huawei.Playback, log *slog.Logger) {
-	if c.dir == "" {
-		log.Info("cache.disabled")
-		return
-	}
-	c.mu.Lock()
-	if c.active[key] || len(c.active) >= 2 {
-		c.mu.Unlock()
-		log.Info("cache.busy")
-		return
-	}
-	c.active[key] = true
-	c.mu.Unlock()
-	go func() {
-		defer func() { c.mu.Lock(); delete(c.active, key); c.mu.Unlock() }()
-		raw := media.URL
-		media.URL = "" // Do not persist the signed audio URL.
-		ctx := playlog.With(context.Background(), log)
-		err := c.store(key, media, func(w io.Writer) error { return huawei.DownloadAudio(ctx, raw, w) })
-		log.Info("cache.store", "ok", err == nil)
-	}()
+// A partial entry is private to one playback. Only publish a complete file.
+type cacheEntry struct {
+	file      *os.File
+	body      *multipart.Writer
+	audio     io.Writer
+	written   int64
+	size      int64
+	validator string
 }
 
-func (c *audioCache) store(key string, media huawei.Playback, download func(io.Writer) error) error {
+func (c *audioCache) begin(key string, media huawei.Playback) (*cacheEntry, error) {
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := os.CreateTemp(c.dir, "*.part")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	body := multipart.NewWriter(f)
-	if err := body.SetBoundary(key); err != nil {
-		return err
+	entry := &cacheEntry{file: f, body: multipart.NewWriter(f)}
+	defer func() {
+		if entry.audio == nil {
+			entry.discard()
+		}
+	}()
+	if err := entry.body.SetBoundary(key); err != nil {
+		return nil, err
 	}
-	meta, err := body.CreateFormField("metadata")
+	meta, err := entry.body.CreateFormField("metadata")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	media.URL = "" // Never persist the signed CDN URL.
 	if err := json.NewEncoder(meta).Encode(media); err != nil {
-		return err
+		return nil, err
 	}
-	audio, err := body.CreateFormFile("audio", "track")
+	audio, err := entry.body.CreateFormFile("audio", "track")
 	if err != nil {
+		return nil, err
+	}
+	entry.audio = audio
+	return entry, nil
+}
+
+func (e *cacheEntry) discard() {
+	e.file.Close()
+	os.Remove(e.file.Name())
+}
+
+func (c *audioCache) publish(key string, e *cacheEntry) error {
+	if err := e.body.Close(); err != nil {
 		return err
 	}
-	if err := download(audio); err != nil {
+	if err := e.file.Close(); err != nil {
 		return err
 	}
-	if err := body.Close(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), filepath.Join(c.dir, key+".audio")); err != nil {
+	if err := os.Rename(e.file.Name(), filepath.Join(c.dir, key+".audio")); err != nil {
 		return err
 	}
 	c.prune(audioCacheBudget)
