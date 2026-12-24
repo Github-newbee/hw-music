@@ -1,5 +1,5 @@
 // Indices refer to the original playlist so switching modes preserves its order.
-type ShufflePosition = { order: number[]; cursor: number }
+export type ShufflePosition = { order: number[]; cursor: number }
 
 function randomOrder(length: number) {
   const order = Array.from({ length }, (_, i) => i)
