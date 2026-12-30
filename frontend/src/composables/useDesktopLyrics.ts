@@ -1,10 +1,9 @@
 import { onUnmounted, ref, watchEffect, type Ref } from 'vue'
 import { desktop } from '../api/desktop'
-import type { LyricsCommand, LyricsSheet, LyricsUpdate, UnlockRegion } from '../music/desktopLyrics'
+import type { LyricsCommand, LyricsUpdate, UnlockRegion } from '../music/desktopLyrics'
 
 export function useDesktopLyrics(
-  sheet: () => LyricsSheet,
-  audio: Ref<HTMLAudioElement | undefined>,
+  snapshot: () => Omit<LyricsUpdate, 'locked' | 'resolving'>,
   resolving: Ref<boolean>,
   step: (direction: number) => void,
   toggle: () => void,
@@ -24,59 +23,15 @@ export function useDesktopLyrics(
   const off = desktop.onLyricsClosed((name) => {
     if (name === channel?.name) reset()
   })
-  function publishLyrics() {
-    const { lines, title, message } = sheet()
-    // Copy the Vue-backed rows into plain tuples for structured cloning.
+  function publish() {
     channel?.postMessage({
-      type: 'lyrics',
-      title,
-      message,
-      lines: lines.map(([s, text]) => [s, text]),
-    } satisfies LyricsUpdate)
-  }
-  function publishClock() {
-    const media = audio.value
-    if (!media || !channel) return
-    const playing = !media.paused && !media.ended
-    const advancing =
-      playing && !media.seeking && !media.error && media.readyState >= media.HAVE_FUTURE_DATA
-    channel.postMessage({
-      type: 'clock',
-      time: media.currentTime,
-      duration: Number.isFinite(media.duration) ? media.duration : 0,
-      // Each WebView has its own performance.now() origin.
-      sampledAt: performance.timeOrigin + performance.now(),
-      rate: advancing ? media.playbackRate : 0,
-      playing,
+      ...snapshot(),
       resolving: resolving.value,
       locked: locked.value,
     } satisfies LyricsUpdate)
   }
   watchEffect(() => {
-    if (visible.value) publishLyrics()
-  })
-  watchEffect((onCleanup) => {
-    const media = audio.value
-    if (!visible.value || !media) return
-    const listeners = new AbortController()
-    for (const event of [
-      'timeupdate',
-      'playing',
-      'play',
-      'pause',
-      'waiting',
-      'seeking',
-      'seeked',
-      'ratechange',
-      'durationchange',
-      'emptied',
-      'ended',
-      'error',
-    ]) {
-      media.addEventListener(event, publishClock, { signal: listeners.signal })
-    }
-    onCleanup(() => listeners.abort())
-    publishClock()
+    if (visible.value) publish()
   })
 
   async function update(action: 'open' | 'close' | 'lock' | 'unlock', region?: UnlockRegion) {
@@ -87,8 +42,7 @@ export function useDesktopLyrics(
         channel = new BroadcastChannel(crypto.randomUUID())
         channel.onmessage = ({ data }: MessageEvent<LyricsCommand>) => {
           if (data === 'ready') {
-            publishLyrics()
-            publishClock()
+            publish()
             return
           }
           if (typeof data === 'object' && data?.lock) {

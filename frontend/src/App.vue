@@ -12,6 +12,7 @@ import TrackSlide from './components/TrackSlide.vue'
 import { usePlayer } from './composables/usePlayer'
 import { useSongTheme } from './composables/useSongTheme'
 import { useDesktopLyrics } from './composables/useDesktopLyrics'
+import { lyricPair } from './music/desktopLyrics'
 
 const {
   page,
@@ -37,6 +38,7 @@ const {
   time,
   duration,
   playing,
+  rate,
   muted,
   volume,
   preview,
@@ -67,11 +69,18 @@ const {
   toggleWindow,
 } = useDesktopLyrics(
   () => ({
-    lines: track.value.lines,
-    title: track.value.name,
-    message: lyricMessage.value,
+    pair: lyricPair(
+      track.value.lines,
+      activeLine.value,
+      duration.value,
+      track.value.name,
+      lyricMessage.value,
+    ),
+    time: time.value,
+    duration: duration.value,
+    rate: rate.value,
+    playing: playing.value,
   }),
-  audio,
   resolving,
   step,
   toggle,
@@ -299,9 +308,6 @@ const navButton =
       :volume="volume / 100"
       :muted="muted"
       preload="auto"
-      @play="playing = true"
-      @pause="playing = false"
-      @timeupdate="time = audio?.currentTime || 0"
       @loadedmetadata="
         duration = Number.isFinite(audio?.duration) ? audio!.duration : track.duration
       "

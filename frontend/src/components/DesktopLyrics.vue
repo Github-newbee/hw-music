@@ -12,16 +12,15 @@ import {
 } from 'lucide-vue-next'
 import { onUnmounted, ref, shallowRef, watch } from 'vue'
 import { desktop } from '../api/desktop'
-import type { LyricsClock, LyricsCommand, LyricsSheet, LyricsUpdate } from '../music/desktopLyrics'
+import type { LyricsClock, LyricsCommand, LyricsUpdate } from '../music/desktopLyrics'
 import DesktopLyricLines from './DesktopLyricLines.vue'
 
 const props = defineProps<{ channel: string }>()
 const channel = new BroadcastChannel(props.channel)
 const frame = shallowRef<LyricsClock>()
-const sheet = shallowRef<LyricsSheet>()
 channel.onmessage = ({ data }: MessageEvent<LyricsUpdate>) => {
-  if (data.type === 'lyrics') sheet.value = data
-  else frame.value = data
+  // Only interpolate within the player's current line, using this WebView's clock.
+  frame.value = { ...data, sampledAt: performance.now() }
 }
 function send(command: LyricsCommand) {
   channel.postMessage(command)
@@ -187,12 +186,6 @@ const button =
         </fieldset>
       </div>
     </header>
-    <DesktopLyricLines
-      v-if="frame && sheet"
-      :clock="frame"
-      :sheet="sheet"
-      :size="size"
-      :color="color"
-    />
+    <DesktopLyricLines v-if="frame" :clock="frame" :size="size" :color="color" />
   </main>
 </template>

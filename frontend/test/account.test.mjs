@@ -308,11 +308,13 @@ test('本地音频延迟拒绝播放不会覆盖新歌曲的状态', async (t) =
   const [first, second] = player.visibleTracks.value
   const late = Promise.withResolvers()
   let calls = 0
-  player.audio.value = {
+  player.audio.value = Object.assign(new EventTarget(), {
+    currentTime: 0,
+    paused: true,
     load() {},
     pause() {},
     play: () => (++calls === 1 ? late.promise : Promise.resolve()),
-  }
+  })
   const pending = player.select(first)
   await setImmediate()
   await player.select(second)

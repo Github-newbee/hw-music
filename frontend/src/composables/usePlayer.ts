@@ -10,6 +10,7 @@ import { useFavorites } from './useFavorites'
 import { requestMessage } from './music/requestMessage'
 import { useAccount } from './music/useAccount'
 import { useLyrics } from './music/useLyrics'
+import { usePlaybackClock } from './music/usePlaybackClock'
 import { useQueue } from './music/useQueue'
 import { useSearch } from './music/useSearch'
 import { useVolume } from './music/useVolume'
@@ -64,10 +65,14 @@ export function usePlayer() {
   const queue = useQueue(track, library)
   const stepDirection = ref(0)
   const time = ref(0),
-    duration = ref(track.value.duration),
-    playing = ref(false)
+    duration = ref(track.value.duration)
   const { muted, volume } = useVolume()
   const { activeLine, lyricMessage, loadLyrics } = useLyrics(track, time)
+  const { playing, rate } = usePlaybackClock(
+    audio,
+    time,
+    () => track.value.lines[activeLine.value + 1]?.[0],
+  )
   const preview = ref(false),
     resolving = ref(false)
   let selection = 0
@@ -164,7 +169,7 @@ export function usePlayer() {
   function seek(seconds: number) {
     if (audio.value && Number.isFinite(audio.value.duration)) {
       audio.value.currentTime = seconds
-      time.value = seconds
+      time.value = audio.value.currentTime
     }
   }
 
@@ -219,6 +224,7 @@ export function usePlayer() {
     time,
     duration,
     playing,
+    rate,
     muted,
     volume,
     preview,
